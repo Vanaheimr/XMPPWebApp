@@ -32,6 +32,7 @@ using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.Mail;
 using org.GraphDefined.Vanaheimr.Hermod.Passkeys;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 using org.GraphDefined.Vanaheimr.XMPPWebApp.Account;
 
 #endregion

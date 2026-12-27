@@ -337,7 +337,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             {
                 Assert.That(right.StatusCode,  Is.EqualTo(HttpStatusCode.OK));
                 Assert.That(cookie,            Does.Contain("HttpOnly"),          "not readable by script");
-                Assert.That(cookie,            Does.Contain("SameSite=strict"),   "and not sent by another site");
+                Assert.That(cookie,            Does.Contain("SameSite=strict").IgnoreCase, "and not sent by another site");
                 Assert.That(cookie,            Does.Not.Contain(Password),        "and it carries a token, not the password");
             });
 
@@ -618,6 +618,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             private readonly HttpClient               browser;
             private readonly CancellationTokenSource  stopping  = new();
             private readonly List<String>             ids       = [];
+            private readonly List<String>             data      = [];
             private readonly Lock                     @lock     = new();
 
             /// <summary>Whether the server closed the stream.</summary>
@@ -627,6 +628,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             public Int32 Count
             {
                 get { lock (@lock) { return ids.Count; } }
+            }
+
+            /// <summary>Whether an event saying this has arrived.</summary>
+            public Boolean HasHeardOf(String What)
+            {
+                lock (@lock) { return data.Any(line => line.Contains(What, StringComparison.Ordinal)); }
             }
 
             public Listener(HttpClient Browser)
@@ -663,6 +670,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                         if (line.StartsWith("id:", StringComparison.Ordinal))
                             lock (@lock) { ids.Add(line); }
 
+                        else if (line.StartsWith("data:", StringComparison.Ordinal))
+                            lock (@lock) { data.Add(line); }
+
                     }
 
                 }
@@ -689,6 +699,29 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                 {
 
                     if (Count > Than)
+                        return true;
+
+                    await Task.Delay(25);
+
+                }
+
+                return false;
+
+            }
+
+            /// <summary>
+            /// Waits until an event saying this has arrived, or says false when
+            /// none did.
+            /// </summary>
+            public async Task<Boolean> WaitToHearOfAsync(String What, TimeSpan Timeout)
+            {
+
+                var deadline = DateTimeOffset.UtcNow + Timeout;
+
+                while (DateTimeOffset.UtcNow < deadline)
+                {
+
+                    if (HasHeardOf(What))
                         return true;
 
                     await Task.Delay(25);
@@ -819,12 +852,21 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         /// true of a server that had simply gone quiet, and the test would pass
         /// while proving nothing.
         ///
-        /// What produces the events is an account pointed at a closed port -
-        /// connecting, failing, reconnecting - which is a steady supply of
-        /// connection events and needs nothing outside this machine.
+        /// <b>Every event is made by hand and recognised by what it says</b>: a
+        /// conversation is opened, and the stream reports it. An account pointed
+        /// at a closed port used to supply them - connecting, failing,
+        /// reconnecting - and they were counted. But the number was read before
+        /// the sign-out was sent, and an event produced in between belongs to a
+        /// session that is still live and arrives rightly. On a slow machine it
+        /// did, and this was red every few nights with nothing wrong.
+        ///
+        /// An event that did not exist until the session was gone leaves no such
+        /// doubt. That it is also the first one afterwards is what catches a
+        /// gate asked too late, after the write: that one lets a single event
+        /// through, and with others about it need not have been this one.
         ///
         /// The three things asserted at the end are three different claims and
-        /// all of them are needed. That no event arrived is the security one.
+        /// all of them are needed. That it did not arrive is the security one.
         /// That the log says why is what tells a gate that fired apart from a
         /// server that merely went quiet, which look identical over HTTP. And
         /// that the connection closed is what the browser acts on: EventSource
@@ -847,39 +889,34 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             using var listenGoes  = new Listener(goes);
             using var listenStays = new Listener(stays);
 
-            // Something to listen to: an account that cannot connect, and keeps
-            // saying so.
-            var saved = await PutJSON(stays, "api/v1/account",
-                                      new JObject(new JProperty("jid",       "alice@example.org"),
-                                                  new JProperty("password",  "s3cr3t-on-file"),
-                                                  new JProperty("websocket", "wss://127.0.0.1:1/ws"),
-                                                  new JProperty("confirm",   Confirmation())));
+            // Something to listen to while both sessions are live.
+            const String before = "before-the-sign-out@example.org";
 
-            Assert.That(saved.StatusCode, Is.EqualTo(HttpStatusCode.OK), await ErrorOf(saved));
+            var first = await PostJSON(stays, "api/v1/chats",
+                                       new JObject(new JProperty("jid", before)));
 
-            Assert.That(await listenGoes. WaitForMoreThanAsync(0, TimeSpan.FromSeconds(20)), Is.True, "the stream carries events while its session is live");
-            Assert.That(await listenStays.WaitForMoreThanAsync(0, TimeSpan.FromSeconds(20)), Is.True, "and so does the other one");
+            Assert.That(first.IsSuccessStatusCode, Is.True, await ErrorOf(first));
 
-            var seenBeforeSignOut = listenGoes.Count;
+            Assert.That(await listenGoes. WaitToHearOfAsync(before, TimeSpan.FromSeconds(20)), Is.True, "the stream carries events while its session is live");
+            Assert.That(await listenStays.WaitToHearOfAsync(before, TimeSpan.FromSeconds(20)), Is.True, "and so does the other one");
 
             var out_ = await goes.PostAsync("api/auth/logout", null);
 
             Assert.That(out_.StatusCode, Is.AnyOf(HttpStatusCode.OK, HttpStatusCode.NoContent));
 
-            // Two more events on the stream whose session is still live: that is
-            // what makes the silence on the other one mean something.
-            var seenByTheOther = listenStays.Count;
+            // An event that did not exist before the sign-out was answered. It
+            // has to reach the stream whose session is still live: that is what
+            // makes the silence on the other one mean something.
+            const String afterwards = "after-the-sign-out@example.org";
 
-            Assert.That(await listenStays.WaitForMoreThanAsync(seenByTheOther + 1, TimeSpan.FromSeconds(20)),
+            var opened = await PostJSON(stays, "api/v1/chats",
+                                        new JObject(new JProperty("jid", afterwards)));
+
+            Assert.That(opened.IsSuccessStatusCode, Is.True, await ErrorOf(opened));
+
+            Assert.That(await listenStays.WaitToHearOfAsync(afterwards, TimeSpan.FromSeconds(20)),
                         Is.True,
                         "events went on being produced after the sign-out");
-
-            // Read before the wait below, so that this says what it looks
-            // like it says: at the moment the live stream had gained two
-            // events, the revoked one had gained none.
-            Assert.That(listenGoes.Count,
-                        Is.EqualTo(seenBeforeSignOut),
-                        "and not one of them reached the stream whose session is gone");
 
             // Silence over HTTP has two explanations that look identical from
             // out here - the gate fired, or nothing happened to be sent - and
@@ -894,6 +931,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             Assert.That(await listenGoes.WaitForTheEndAsync(TimeSpan.FromSeconds(20)),
                         Is.True,
                         "and the server let the connection go rather than holding one that will never carry anything again");
+
+            // Asked once the stream is over and nothing can follow any more, so
+            // that this is an answer and not merely an early question.
+            Assert.That(listenGoes.HasHeardOf(afterwards),
+                        Is.False,
+                        "what happened after the sign-out never reached the stream whose session is gone");
 
             // What the browser does next: EventSource reconnects after the
             // stream drops, and the reconnect is what sends it back to the

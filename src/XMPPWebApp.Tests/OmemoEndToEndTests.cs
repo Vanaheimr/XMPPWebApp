@@ -835,7 +835,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                 var hers = await alice.SendEncryptedMessageAsync(me, "Shall we meat at eight?");
                 await Until(() => Lines().Count == 1, "her line");
 
-                await alice.SendEncryptedCorrectionAsync(me, "Shall we meet at eight?", hers.MessageId);
+                await alice.SendEncryptedCorrectionAsync(me, "Shall we meet at eight?", hers.MessageId!);
                 await Until(() => Lines().Single().Corrected, "her correction");
 
                 // A moment for anything that would hear the same message twice.
@@ -856,7 +856,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                 await Until(() => { lock (atAlice) return atAlice.Count == 3; }, "our retraction at Alice");
 
                 // And she takes hers back.
-                await alice.SendEncryptedRetractionAsync(me, hers.MessageId);
+                await alice.SendEncryptedRetractionAsync(me, hers.MessageId!);
                 await Until(() => Lines().First().Retracted, "her retraction");
 
                 var lines    = Lines();

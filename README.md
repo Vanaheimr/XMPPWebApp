@@ -261,13 +261,13 @@ the library speaks is in the
 ## Requirements
 
 - **.NET SDK 11.0** or newer
-- **Node.js 22** or newer with npm, for the frontend bundle
+- **Node.js 22.12** or newer with npm, for the frontend bundle
 - An XMPP account on a server that offers **XMPP over WebSocket** (RFC 7395)
 
 ## Getting started
 
-Ratatoskr, Hermod and Styx are **submodules** under `libs/`, so one clone is
-the whole build:
+Ratatoskr, Hermod, Styx and MetrologicalCBOR.NET are **submodules** under
+`libs/`, so one clone is the whole build:
 
 ```bash
 git clone --recurse-submodules https://github.com/Vanaheimr/XMPPWebApp.git
@@ -845,15 +845,15 @@ src/Frontend/                    npm project (webpack, TypeScript, SCSS)
     src/webauthn.ts              base64url, and nothing else - which is why it can be tested
     tests/                       node --test
     dist/                        webpack output (generated, git-ignored)
-libs/Ratatoskr, libs/Hermod, libs/Styx
+libs/Ratatoskr, libs/Hermod, libs/Styx, libs/MetrologicalCBOR.NET
                                  git submodules, pinned
 ```
 
-The dependency chain runs `XMPPWebApp → Ratatoskr → Hermod → Styx`. The
-namespace of this application is `org.GraphDefined.Vanaheimr.XMPPWebApp`; the
+The dependency chain runs `XMPPWebApp → Ratatoskr → Hermod → Styx →
+MetrologicalCBOR.NET`. The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPWebApp`; the
 protocol types come from `org.GraphDefined.Vanaheimr.Ratatoskr`.
 
 ## License
 
-Apache License 2.0, like the other [Vanaheimr](https://github.com/Vanaheimr)
+Apache License 2.0 — see [LICENSE](LICENSE), like the other [Vanaheimr](https://github.com/Vanaheimr)
 projects.

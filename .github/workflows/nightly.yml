@@ -1,13 +1,13 @@
 name: Nightly
 
 # The counterpart to ci.yml. That workflow gates a push against the submodule
-# PINS — the revisions of Hermod, Ratatoskr and Styx this commit says it was
-# built against. It is reproducible, and it is silent about the future: a pin
+# PINS — the revisions of Hermod, Ratatoskr, Styx and MetrologicalCBOR.NET this
+# commit says it was built against. It is reproducible, and it is silent about the future: a pin
 # does not move on its own, so a breaking change upstream cannot turn it red.
 #
 # This one moves them. Every night the suite runs twice: once against the pins,
 # which catches a test that only fails sometimes and a runner image that has
-# drifted, and once against the tips of the three master branches, which is the
+# drifted, and once against the tips of the four master branches, which is the
 # only thing that answers "would updating the submodules still build" on a day
 # when nobody pushed anything here at all. The second of those is informational
 # — see the job for why a red there must not be read the same way.
@@ -133,7 +133,7 @@ jobs:
           path: artifacts/*.trx
 
   submodule-tips:
-    # The same suite, against the tips of Hermod, Ratatoskr and Styx master
+    # The same suite, against the tips of the four libraries' master
     # instead of the pins. This is the job the nightly exists for: Hermod and
     # Ratatoskr are written in the same hand as this program and move under it,
     # and nothing else in this repository would notice a breaking change there
@@ -168,7 +168,7 @@ jobs:
           submodules: true
 
       # --remote follows the branch named on every entry in .gitmodules, which is
-      # master for all three and is named there precisely so that this means the
+      # master for all four and is named there precisely so that this means the
       # same thing in every clone: without it --remote follows the default branch
       # of the far side as recorded in refs/remotes/origin/HEAD — a local note
       # taken once at clone time, not a question asked of the far side.
