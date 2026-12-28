@@ -153,6 +153,20 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                         $"Timeout while waiting for: {What}");
         }
 
+        /// <summary>
+        /// Whether the server has heard that the web app wants avatars.
+        /// </summary>
+        /// <remarks>
+        /// It asks after the presence, and what is published before the answer
+        /// is not pushed to whoever has not answered. Signed in is not enough
+        /// for that: on a busy machine Alice was the faster one, and the picture
+        /// was waited for in vain.
+        /// </remarks>
+        private Boolean ToldWhatItWants()
+
+            => api?.Client?.FullJid is JID me &&
+               xmpp!.SessionOf(me.ToString())?.WantsNotificationsFor("urn:xmpp:avatar:metadata") == true;
+
         private JID Alice => JID.Parse($"alice@{xmpp!.Domain}");
 
         /// <summary>
@@ -221,6 +235,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             await Until(() => api.Client?.IsConnected == true, "the web app to sign in");
             await Until(() => api.Chats.Count > 0,             "the roster to arrive");
+            await Until(ToldWhatItWants,                       "the server to know what the web app wants to be told");
 
             var client  = await ConnectAliceAsync();
             var picture = APicture();
@@ -276,6 +291,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             await Until(() => api.Client?.IsConnected == true, "the web app to sign in");
             await Until(() => api.Chats.Count > 0,             "the roster to arrive");
+            await Until(ToldWhatItWants,                       "the server to know what the web app wants to be told");
 
             var client = await ConnectAliceAsync();
 
@@ -389,6 +405,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             await Until(() => api.Client?.IsConnected == true, "the web app to sign in");
             await Until(() => api.Chats.Count > 0,             "the roster to arrive");
+            await Until(ToldWhatItWants,                       "the server to know what the web app wants to be told");
 
             var stranger = JID.Parse($"mallory@{xmpp!.Domain}");
 
