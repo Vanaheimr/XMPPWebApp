@@ -28,6 +28,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.Passkeys;
 using org.GraphDefined.Vanaheimr.Ratatoskr;
@@ -58,6 +59,29 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
     {
 
         #region Data
+
+        /// <summary>
+        /// How long a file may take to arrive from the browser. The upload
+        /// service has the same time to take it, as it is passed on while it
+        /// arrives.
+        /// </summary>
+        public static readonly TimeSpan FileSendTimeout = TimeSpan.FromMinutes(10);
+
+        /// <summary>
+        /// XEP-0454: the largest file that is sent encrypted, 256 MByte.
+        /// </summary>
+        /// <remarks>
+        /// One in the clear is passed on as it arrives; this one is held in
+        /// memory whole, and more than once, because the tag of AES-GCM covers
+        /// all of it. So it is this process that needs a limit where the upload
+        /// service names none.
+        /// </remarks>
+        public const Int64 MaxEncryptedFileSize = 256L * 1024 * 1024;
+
+        /// <summary>
+        /// XEP-0454: what the encryption adds to a file, the tag.
+        /// </summary>
+        private const Int64 EncryptionOverhead = 16;
 
         /// <summary>
         /// The default root path of this API.
@@ -377,6 +401,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
             }
 
+            // A file takes as long as the line it comes over, and the thirty
+            // seconds a request body has by default are for a request. It can
+            // only be said for the whole server. What a stranger gains by it is
+            // a connection held open for longer, at the routes that read a body
+            // before anybody is signed in - the sign-in itself, first of all.
+            // The routes of this class refuse before they read, and what is
+            // left unread is thrown away within the receive timeout.
+            if (HTTPServer.BodyReadTimeout != Timeout.InfiniteTimeSpan &&
+                HTTPServer.BodyReadTimeout <  FileSendTimeout)
+                HTTPServer.BodyReadTimeout = FileSendTimeout;
+
             RegisterURLTemplates();
 
         }
@@ -421,6 +456,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/search",       SearchMessages, HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/messages",     SendMessage,    HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/media/{name}", GetMedia,       HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/chats/{jid}/files",        GetFileLimit,   HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/files",        SendFile,       HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/read",         MarkRead,       HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/encryption",   SetEncryption,  HTTPMethod.POST);
@@ -505,8 +541,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         #region (private) Reconnect      (Request)
 
         /// <summary>
-        /// POST /api/v1/connection/reconnect: connect again after the client
-        /// gave up. 409 while connected or connecting, or without an account.
+        /// POST /api/v1/connection/reconnect: connect now, rather than when the
+        /// next attempt is due or when nothing is going to happen by itself any
+        /// more. 409 while connected or connecting, or without an account.
         /// </summary>
         private Task<HTTPResponse> Reconnect(HTTPRequest Request)
         {
@@ -1709,6 +1746,41 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
         #endregion
 
+        #region (private) GetFileLimit   (Request)
+
+        /// <summary>
+        /// GET /api/v1/chats/{jid}/files: how large a file sent here may be, in
+        /// bytes, or null when the upload service names no limit.
+        /// </summary>
+        /// <remarks>
+        /// For the page to ask before it sends one. <see cref="SendFile"/>
+        /// checks the same thing, but a browser in the middle of a large body
+        /// does not always get to read the answer: the server is not going to
+        /// read the rest of it, closes the connection, and what the page is
+        /// told is that the network failed.
+        /// </remarks>
+        private async Task<HTTPResponse> GetFileLimit(HTTPRequest Request)
+        {
+
+            if (!TryGetSession(Request, out _, out var unauthorized))
+                return unauthorized;
+
+            if (!TryParseChatJID(Request.TryGetURLParameter("jid"), out var jid, out var error))
+                return ErrorJSON(Request, HTTPStatusCode.BadRequest, error);
+
+            if (Client is not { IsConnected: true } client)
+                return ErrorJSON(Request, HTTPStatusCode.ServiceUnavailable, NotConnectedText());
+
+            if (await client.DiscoverUploadServiceAsync() is not UploadService service)
+                return ErrorJSON(Request, HTTPStatusCode.ServiceUnavailable, NoUploadService);
+
+            return JSONResponse(Request, HTTPStatusCode.OK,
+                                new JObject(new JProperty("maxSize", LargestFile(service, EncryptsFilesFor(client, jid)))));
+
+        }
+
+        #endregion
+
         #region (private) SendFile       (Request)
 
         /// <summary>
@@ -1729,6 +1801,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// The name travels as a query parameter and the bytes as the body,
         /// rather than as a multipart form. There is one file and one field;
         /// multipart would be a parser for a shape nothing here needs.
+        ///
+        /// <b>And they are passed on as they arrive</b>, not collected first.
+        /// What a request holds in memory ends at 8 MByte, and it is the upload
+        /// service that decides what a file may weigh.
         /// </remarks>
         private async Task<HTTPResponse> SendFile(HTTPRequest Request)
         {
@@ -1764,31 +1840,43 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 return ErrorJSON(Request, HTTPStatusCode.BadRequest, "That is not a usable file name.");
             }
 
-            var content = Request.HTTPBody;
+            // A slot is asked for by size, so the size has to be known before
+            // the file is. A browser always says it.
+            if (Request.IsChunkedTransferEncoding)
+                return ErrorJSON(Request, HTTPStatusCode.LengthRequired, "A file has to come with its size.");
 
-            if (content is null || content.Length == 0)
+            if (Request.ContentLength  is not UInt64 announced || announced == 0 ||
+                Request.HTTPBodyStream is not Stream body)
                 return ErrorJSON(Request, HTTPStatusCode.BadRequest, "There is no file in the request.");
 
-            // Asked before anything is sent, because the service announces its
+            // Asked before anything is read, because the service announces its
             // limit here and nowhere else - and a refusal after the bytes have
             // crossed the browser is a worse way to learn it.
-            var service = await client.DiscoverUploadServiceAsync();
+            if (await client.DiscoverUploadServiceAsync() is not UploadService service)
+                return ErrorJSON(Request, HTTPStatusCode.ServiceUnavailable, NoUploadService);
 
-            if (service is null)
-                return ErrorJSON(Request, HTTPStatusCode.ServiceUnavailable,
-                                 "This server has no upload service, so a file cannot be sent.");
-
-            if (service.IsTooLarge(content.Length))
+            if (LargestFile(service, EncryptsFilesFor(client, jid)) is Int64 largest && announced > (UInt64) largest)
                 return ErrorJSON(Request, HTTPStatusCode.RequestEntityTooLarge,
-                                 $"The file is {content.Length} bytes and the service takes " +
-                                 $"{service.MaxFileSize} at most.");
+                                 $"The file is {announced} bytes, and {largest} at most can be sent here.");
 
             ChatMessage?  message;
             String?       refusal;
 
             try
             {
-                (message, refusal) = await SendFileToAsync(jid, content, name);
+
+                // Wrapped, because whoever sends the file on closes what it was
+                // given - and what comes after it on this connection is the
+                // next request.
+                using var content = new MaximumLengthStream(body, announced, LeaveInnerStreamOpen: true);
+
+                (message, refusal) = await SendFileToAsync(jid, content, (Int64) announced, name);
+
+            }
+            catch (Exception e) when (e is HTTPReadTimeoutException || e.InnerException is HTTPReadTimeoutException)
+            {
+                return ErrorJSON(Request, HTTPStatusCode.RequestTimeout,
+                                 $"The file did not arrive within {FileSendTimeout.TotalMinutes:0} minutes.");
             }
             catch (Exception e)
             {
@@ -1810,7 +1898,43 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
         #endregion
 
-        #region (internal) SendFileToAsync(Jid, Content, Name)
+        #region (private) EncryptsFilesFor(Client, Jid) / LargestFile(Service, Encrypted)
+
+        private const String NoUploadService = "This server has no upload service, so a file cannot be sent.";
+
+        /// <summary>
+        /// Whether a file sent to somebody goes up encrypted.
+        /// </summary>
+        /// <remarks>
+        /// The conversation decides. Not "encrypt whenever OMEMO is available" -
+        /// that would encrypt files in a chat somebody deliberately left in the
+        /// clear - and not "never", which would put a photograph on a server in
+        /// a conversation somebody deliberately encrypted.
+        ///
+        /// And not where the far end is known to have nothing to read it with:
+        /// a file encrypted to nobody is a file that was not sent.
+        /// </remarks>
+        private Boolean EncryptsFilesFor(XMPPClient Client, JID Jid)
+
+            => Client.OmemoEnabled   &&
+               Chats.EncryptionOn(Jid) &&
+               !KnownToDoNoOmemo(Jid);
+
+        /// <summary>
+        /// The largest file the service takes, as the file is before anything is
+        /// done to it; null when nothing limits it.
+        /// </summary>
+        private static Int64? LargestFile(UploadService Service, Boolean Encrypted)
+
+            => !Encrypted
+                   ? Service.MaxFileSize
+                   : Service.MaxFileSize is Int64 most
+                         ? Math.Clamp(most - EncryptionOverhead, 0, MaxEncryptedFileSize)
+                         : MaxEncryptedFileSize;
+
+        #endregion
+
+        #region (internal) SendFileToAsync(Jid, Content, Size, Name)
 
         /// <summary>
         /// Uploads a file and puts the line into the conversation.
@@ -1822,30 +1946,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// could only be exercised through a signed-in browser.
         /// </remarks>
         internal async Task<(ChatMessage? Message, String? Refusal)> SendFileToAsync(JID     Jid,
-                                                                                     Byte[]  Content,
+                                                                                     Stream  Content,
+                                                                                     Int64   Size,
                                                                                      String  Name)
         {
 
             if (Client is not { IsConnected: true } client)
                 return (null, NotConnectedText());
 
-            // The conversation decides. Not "encrypt whenever OMEMO is
-            // available" - that would encrypt files in a chat somebody
-            // deliberately left in the clear - and not "never", which would put
-            // a photograph on a server in a conversation somebody deliberately
-            // encrypted.
-            //
-            // And not where the far end is known to have nothing to read it
-            // with: a file encrypted to nobody is a file that was not sent.
-            var encrypt = client.OmemoEnabled &&
-                          Chats.EncryptionOn(Jid) &&
-                          !KnownToDoNoOmemo(Jid);
-
-            using var stream = new MemoryStream(Content);
-
-            var sent = encrypt
-                           ? await client.SendEncryptedFileAsync(Jid, stream, Name)
-                           : await client.SendFileAsync(Jid, stream, Content.LongLength, Name,
+            var sent = EncryptsFilesFor(client, Jid)
+                           ? await client.SendEncryptedFileAsync(Jid, Content, Name)
+                           : await client.SendFileAsync(Jid, Content, Size, Name,
                                                         HttpFileUpload.GuessContentType(Name));
 
             if (!sent.Sent)

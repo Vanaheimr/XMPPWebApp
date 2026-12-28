@@ -1,5 +1,6 @@
 import { api, type Chat, type ChatState, type Connection, type ContactAction, type Message,
          type Room, type RoomMessage, type Stanza } from '../api/client';
+import { formatBytes } from '../ui';
 
 // The browser's copy of the conversations, fed by two things: snapshots from
 // the JSON API and the Server-Sent Events stream. Both carry sequence numbers
@@ -512,8 +513,17 @@ export class ChatStore {
      *
      * The same shape as `send`, because as far as everything downstream is
      * concerned it is the same thing: a message whose body is an address.
+     *
+     * The limit is asked for first. The server holds a file against it as well,
+     * but it does so while the browser is still sending - and then closes the
+     * connection, which reaches the page as a network that failed.
      */
     async sendFile(jid: string, file: File): Promise<Message> {
+
+        const { maxSize } = await api.chats.fileLimit(jid);
+
+        if (maxSize !== null && file.size > maxSize)
+            throw new Error(`“${file.name}” is ${formatBytes(file.size)}, and ${formatBytes(maxSize)} at most can be sent here.`);
 
         const result = await api.chats.sendFile(jid, file);
 

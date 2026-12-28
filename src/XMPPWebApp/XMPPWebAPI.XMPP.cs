@@ -66,6 +66,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         private readonly SemaphoreSlim  applying           = new(1, 1);
         private          XMPPClient?    connectingClient;
 
+        // How often connecting failed in a row.
+        private          Int32          failedConnects;
+
         // Switching OMEMO on is reached from every transition into Connected,
         // and a reconnect can produce several of those in a row. The gate makes
         // sure the key material is read and the device list published once.
@@ -107,6 +110,24 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         public DateTimeOffset?   ConnectedAt            { get; private set; }
 
         /// <summary>
+        /// When connecting is tried again by itself, or null while there is
+        /// nothing to wait for - or nothing to be had by waiting.
+        /// </summary>
+        public DateTimeOffset?   NextAttemptAt          { get; private set; }
+
+        /// <summary>
+        /// How long after a first failed attempt to connect the next one
+        /// follows. It doubles with every failure, up to
+        /// <see cref="LongestConnectPause"/>.
+        /// </summary>
+        public TimeSpan          FirstConnectPause      { get; init; } = TimeSpan.FromSeconds(1);
+
+        /// <summary>
+        /// The longest wait between two attempts to connect.
+        /// </summary>
+        public TimeSpan          LongestConnectPause    { get; init; } = TimeSpan.FromMinutes(1);
+
+        /// <summary>
         /// XEP-0384: where the OMEMO keys and sessions are kept, or null to do
         /// no OMEMO at all.
         /// </summary>
@@ -133,6 +154,14 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// is worth more than a process that is gone. Nothing happens without
         /// an account.
         /// </summary>
+        /// <remarks>
+        /// <b>And it is tried again until it succeeds</b>, unless the server
+        /// said no to the login. After a power cut this process and the XMPP
+        /// server start together, and whichever is first must not be signed out
+        /// for good because of it. An endpoint that is mistyped is tried again
+        /// as well, which is wasted and does no harm: the page says all the
+        /// while what is wrong, and correcting it ends the attempts.
+        /// </remarks>
         public async Task ConnectAsync(CancellationToken CancellationToken = default)
         {
 
@@ -146,11 +175,16 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (Interlocked.CompareExchange(ref connectingClient, client, null) is not null)
                 return;
 
+            DateTimeOffset? again = null;
+
             try
             {
 
                 if (ReferenceEquals(client, Client))
-                    LastConnectionError = null;
+                {
+                    LastConnectionError  = null;
+                    NextAttemptAt        = null;
+                }
 
                 await TakeOmemoKeysAsync(client);
 
@@ -196,7 +230,16 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                           ? $"{e.Message} ({e.InnerException.Message})"
                                           : e.Message;
 
-                logger.LogError("XMPP connection failed: {Error}", LastConnectionError);
+                // A login the server refused is refused again - unless all it
+                // said was that it could not check it. And a client that was
+                // disposed of is one nobody wants connected.
+                if (e is not (AuthenticationException { IsTemporary: false } or ObjectDisposedException))
+                    NextAttemptAt = again = DateTimeOffset.UtcNow + NextConnectPause();
+
+                logger.LogError("XMPP connection failed: {Error}{Again}",
+                                LastConnectionError,
+                                again is null ? "" : $" - trying again at {again:HH:mm:ss} UTC");
+
                 PublishConnection(ConnectionState.Connecting, ConnectionState.Disconnected);
 
             }
@@ -209,6 +252,56 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             {
                 Interlocked.CompareExchange(ref connectingClient, null, client);
             }
+
+            if (again is DateTimeOffset due)
+                _ = ConnectAgainAsync(client, due, CancellationToken);
+
+        }
+
+        #endregion
+
+        #region (private) NextConnectPause() / ConnectAgainAsync(ForClient, Due, CancellationToken)
+
+        /// <summary>
+        /// How long to wait after one more failure.
+        /// </summary>
+        private TimeSpan NextConnectPause()
+
+            => TimeSpan.FromMilliseconds(
+                   Math.Min(FirstConnectPause.TotalMilliseconds * Math.Pow(2, failedConnects++),
+                            LongestConnectPause.TotalMilliseconds)
+               );
+
+        /// <summary>
+        /// Connects once the time has come - unless somebody did so in the
+        /// meantime, or put another account in its place.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="NextAttemptAt"/> is what tells: every attempt clears it,
+        /// and one that fails sets it anew. So there is one wait that counts, and
+        /// one that was overtaken recognises itself as such.
+        /// </remarks>
+        private async Task ConnectAgainAsync(XMPPClient         ForClient,
+                                             DateTimeOffset     Due,
+                                             CancellationToken  CancellationToken)
+        {
+
+            try
+            {
+
+                var pause = Due - DateTimeOffset.UtcNow;
+
+                if (pause > TimeSpan.Zero)
+                    await Task.Delay(pause, CancellationToken);
+
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(ForClient, Client) && NextAttemptAt == Due)
+                await ConnectAsync(CancellationToken);
 
         }
 
@@ -385,6 +478,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             Source       = NewSource;
             ConnectedAt  = null;
 
+            // Whatever was being waited for was waited for on behalf of the old
+            // one.
+            NextAttemptAt   = null;
+            failedConnects  = 0;
+
             // The archive is filed by account, so it has to learn of the change
             // before the first message of the new one arrives. So are the
             // avatars, and for a sharper reason: they are served by id from a
@@ -459,7 +557,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
             // Nobody sits in front of this process to press the button again,
             // and a server that is away for a night is back in the morning.
-            client.Connection.KeepReconnecting = true;
+            //
+            // The first connection is not the library's to repeat: it gives up
+            // after a few attempts and does not say a word until then. See
+            // ConnectAsync, which does neither.
+            client.Connection.KeepReconnecting      = true;
+            client.Connection.MaxReconnectAttempts  = 0;
 
             client.OnMessage             += (timestamp, sender, message,      ct) => { if (Mine(sender)) HandleMessage    (message);      return Task.CompletedTask; };
             client.OnEncryptedMessage    += (timestamp, sender, message, omemo, ct) => { if (Mine(sender)) HandleEncrypted(message, omemo); return Task.CompletedTask; };
@@ -1622,6 +1725,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 ConnectedAt          = DateTimeOffset.UtcNow;
                 LastConnectionError  = null;
                 lastErrorWhileDown   = null;
+                failedConnects       = 0;
 
                 // Whatever the roster holds at this point goes into the list;
                 // whatever arrives later comes through the roster events.
@@ -1731,7 +1835,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                        new JProperty("streamManagement",  client.StreamManagement?.IsEnabled == true),
                        new JProperty("omemo",             OmemoJSON(client)),
                        new JProperty("connectedAt",       ConnectedAt?.ToString("o")),
-                       new JProperty("error",             LastConnectionError)
+                       new JProperty("error",             LastConnectionError),
+                       new JProperty("nextAttemptAt",     state == ConnectionState.Disconnected ? NextAttemptAt?.ToString("o") : null)
                    );
 
         }

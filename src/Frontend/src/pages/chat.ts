@@ -483,14 +483,17 @@ class ChatView {
         }
 
         const failed = connection.state === 'disconnected';
+        const again  = failed && connection.nextAttemptAt
+                           ? ` Trying again at ${new Date(connection.nextAttemptAt).toLocaleTimeString()}.`
+                           : '';
 
         render(this.banner, html`
             <i class="fa-solid ${failed ? 'fa-triangle-exclamation' : 'fa-rotate'}"></i>
             <span class="banner-text">
                 ${connection.state === 'connecting'   ? html`Connecting to the XMPP server as <strong>${connection.jid}</strong> …`
                 : connection.state === 'reconnecting' ? html`Connection lost, reconnecting …`
-                : connection.error                    ? html`Not connected: ${connection.error}`
-                :                                       html`Not connected to the XMPP server.`}
+                : connection.error                    ? html`Not connected: ${connection.error}${again}`
+                :                                       html`Not connected to the XMPP server.${again}`}
             </span>
             ${failed ? html`<button type="button" id="reconnect" class="btn small">Reconnect</button>` : ''}
         `);

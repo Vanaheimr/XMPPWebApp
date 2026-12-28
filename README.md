@@ -64,10 +64,11 @@ that talks to it.
   page: JID, password, optionally the WebSocket endpoint, and a few knobs
   (minimum SASL mechanism, allow `ws://`, trust a changed announcement). Save,
   and the web app writes the settings to a git-ignored file, connects with
-  SCRAM-SHA-256, and after a break tries again until the server is back,
-  however long that takes. The next start reads the file
-  and goes straight to the chat; a gear in the corner returns to the page to
-  change the account or reconnect.
+  SCRAM-SHA-256, and tries again until the server is there, however long that
+  takes - after a break as well as at a start, when this program may well be up
+  before the XMPP server is. Only a refused login ends it. The next start reads
+  the file and goes straight to the chat; a gear in the corner returns to the
+  page to change the account or reconnect.
 - **One login for the page, configurable too.** Whoever opens the site sees a
   username and password form. A correct pair gets an HttpOnly session cookie,
   and with it the settings page and the chats. The accounts are Hermod's
@@ -162,7 +163,11 @@ that talks to it.
   buys is exactly this and no more: the key travels in the address to whoever
   gets the message, so it is the host that is shut out, not the conversation.
   The limit the service announces is asked for before anything is sent, and a
-  file name that carries a path is refused rather than repaired.
+  file name that carries a path is refused rather than repaired. That limit is
+  the only one for a file in the clear, which is passed on while it arrives; an
+  encrypted one is held in memory whole and ends at 256 MB. Either has ten
+  minutes to arrive. **Behind a reverse proxy the proxy has limits of its own**:
+  nginx refuses a body beyond 1 MB until `client_max_body_size` says otherwise.
 - **Faces.** Avatars over PEP (XEP-0084), in the conversation list, in the
   header of the open chat, and on the settings page where one is published or
   taken down. **An announcement from a contact causes a fetch here**, which is
@@ -435,7 +440,7 @@ The **JSON API** of this application, below `/api/v1`:
 
 ```
 GET  /status                                            the XMPP connection, contacts, chats, unread
-POST /connection/reconnect                              connect again after the client gave up
+POST /connection/reconnect                              connect now instead of at the next attempt
 GET  /account                                           the account without the password, and the connection
 PUT  /account               {"jid","password","confirm"} save the account, (re)connect; empty password keeps the stored one
 DELETE /account                                         forget the account, delete the file, disconnect
@@ -445,6 +450,8 @@ GET  /chats/{jid}/messages                              the conversation; readin
 GET  /chats/{jid}/messages?before=<ts>&limit=<n>        older messages, straight from the archive
 POST /chats/{jid}/messages  {"body"}                    send
 GET  /chats/{jid}/media/{name}                          a file that was shared here and fetched
+GET  /chats/{jid}/files                                 how large a file sent here may be
+POST /chats/{jid}/files?name=<name>                     send the body as a file
 POST /chats/{jid}/read                                  mark as read
 POST /chats/{jid}/state     {"state"}                   composing, paused, active, inactive, gone
 POST /chats/{jid}/contact   {"action"}                  add, accept, deny, remove
@@ -498,6 +505,10 @@ is decisions rather than defects.
   directory decides, which is why the directory moved — see the next point.
   `--password` on the command line is no better than the file and worse than the
   page: it lands in the process list.
+- **A request body has ten minutes, for everybody.** A file needs them and
+  Hermod knows one limit for the whole server, so whoever dawdles at the sign-in
+  holds a connection for ten minutes where it used to be thirty seconds. Every
+  route of this application asks for the session before it reads the body.
 - **What is private is kept where the system keeps private things.**
   `%LOCALAPPDATA%\XMPPWebApp` on Windows, `~/.local/share/XMPPWebApp` elsewhere.
   It used to be the repository root, and a working copy is not a private place:
@@ -794,6 +805,11 @@ than a wrong password is refused, which is how you tell a gate in front of the
 work from one behind it. And that a name in a media URL never becomes a path.
 Open any of those three gates in the handler and something in that fixture goes
 red; that was checked by opening them.
+
+A file larger than a request holds in memory and one slower than a request may
+be go through the same way, up to an upload service of its own. And the first
+connection is held to its patience: a server that comes later is found, a login
+refused for now is tried again, a wrong password is not.
 
 The protocol is not checked here. Its suite lives with
 [Ratatoskr](https://github.com/Vanaheimr/Ratatoskr), in the submodule.

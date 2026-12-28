@@ -336,6 +336,8 @@ export interface Connection {
     omemo?:            Omemo;
     connectedAt:       string | null;
     error:             string | null;
+    /** when it is tried again by itself; null while connected, or when a refused login ended it */
+    nextAttemptAt?:    string | null;
 }
 
 export interface Status {
@@ -606,6 +608,9 @@ export const api = {
         correct:   (chat: string, body: string)              => request<Message>('POST', `/chats/${jid(chat)}/messages`, { body, corrects: true }),
         /** XEP-0424: takes a line back. A request and not a deletion. */
         retract:   (chat: string, id: string)                => request<Message>('POST', `/chats/${jid(chat)}/messages`, { retracts: id }),
+
+        /** How large a file sent here may be, in bytes; null when the upload service names no limit. */
+        fileLimit: (chat: string)                            => request<{ maxSize: number | null }>('GET', `/chats/${jid(chat)}/files`),
 
         /**
          * Sends a file (XEP-0363, and XEP-0454 when the conversation is
