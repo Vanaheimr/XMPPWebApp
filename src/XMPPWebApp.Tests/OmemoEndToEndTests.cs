@@ -468,6 +468,97 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
         #endregion
 
+        #region WhatWasSentEncryptedWhileAway_IsReadAfterAStart(KnownToEachOther)
+
+        /// <summary>
+        /// Alice writes encrypted while the web app is not running. The server
+        /// keeps it and hands it over at the next start - and then it has to be
+        /// readable.
+        /// </summary>
+        /// <remarks>
+        /// <b>What was held is delivered on the first presence</b>, and that
+        /// goes out before the connection counts as connected. Keys that are
+        /// only fetched once it does come too late: the message has been
+        /// looked at by then, nobody could read it, and the server has struck
+        /// it off. It is not delivered a second time.
+        ///
+        /// Both ways a message can come: over a session that exists, and with
+        /// the key exchange that founds one.
+        /// </remarks>
+        [Test]
+        public async Task WhatWasSentEncryptedWhileAway_IsReadAfterAStart([Values] Boolean KnownToEachOther)
+        {
+
+            var me = JID.Parse($"me@{xmpp!.Domain}");
+
+            await api!.ApplyAccountAsync(Account("me"), Save: false);
+            await Until(() => api.Client?.OmemoAnnounced == true, "the first start to announce its device");
+
+            var alice   = ClientFor("alice");
+            var second  = new XMPPWebAPI(
+                              web!,
+                              new AccountFile(Path.Combine(root, "xmpp-account.json")),
+                              RootPath:        HTTPPath.Parse("/api2"),
+                              OmemoDirectory:  Path.Combine(root, "omemo"),
+                              DataDirectory:   root
+                          );
+
+            try
+            {
+
+                await alice.ConnectAsync();
+                Assert.That(await alice.EnableOmemoAsync(), Is.True, "Alice could not switch OMEMO on.");
+
+                if (KnownToEachOther)
+                {
+                    await alice.SendEncryptedMessageAsync(me, "Are you there?");
+                    await Until(() => Message()?.Body == "Are you there?", "the message before the stop");
+                }
+
+                await api.Client!.DisposeAsync();
+                await Until(() => !xmpp.Sessions.Any(session => session.FullJid?.StartsWith($"{me}/", StringComparison.Ordinal) == true), "the server to see the web app go");
+
+                String[] said = ["Gone already?", "Then until tomorrow."];
+
+                foreach (var line in said)
+                    Assert.That((await alice.SendEncryptedMessageAsync(me, line)).Skipped, Is.Empty);
+
+                await Until(() => xmpp.GetAccount(me.ToString())!.OfflineMessages.Count == said.Length,
+                            "the server to have put both aside");
+
+                await second.LoadDatabase();
+                await second.ApplyAccountAsync(Account("me"), Save: false);
+                await Until(() => second.Client?.OmemoAnnounced == true, "the second start to announce its device");
+
+                IReadOnlyList<ChatMessage> Lines()
+                {
+                    second.Chats.TrySnapshot(JID.Parse($"alice@{xmpp.Domain}"), out _, out _, out var messages);
+                    return messages ?? [];
+                }
+
+                await Until(() => Lines().Count == said.Length, "what was said while the web app was away");
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Lines().Select(line => line.Body), Is.EqualTo(said));
+                    Assert.That(Lines().All(line => line.Encrypted), Is.True);
+                });
+
+            }
+            finally
+            {
+
+                await alice.DisposeAsync();
+
+                if (second.Client is not null)
+                    await second.Client.DisposeAsync();
+
+            }
+
+        }
+
+        #endregion
+
         #region AChangedIdentityKey_IsSaidOutLoud()
 
         /// <summary>
@@ -1316,12 +1407,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
                 Assert.That(api.Chats.Find(peer, "m1")?.Retracted, Is.True);
 
-                Assert.That(MessageFrames().Any(frame => frame.Contains(MessageRetraction.Namespace,
-                                                                        StringComparison.Ordinal)),
-                            Is.True,
-                            "no retraction got out in either form, so the line stands at the far end");
-
             });
+
+            // Waited for and not looked up: sent is not yet received, and on a
+            // busy machine the server had not got round to it.
+            await Until(() => MessageFrames().Any(frame => frame.Contains(MessageRetraction.Namespace,
+                                                                          StringComparison.Ordinal)),
+                        "a retraction to get out - in neither form, the line stands at the far end");
 
         }
 
@@ -1371,7 +1463,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                                 "<devices xmlns='urn:xmpp:omemo:1'><device id='4711'/></devices>");
 
             await api!.ApplyAccountAsync(Account("me"), Save: false);
-            await Until(() => api.Client?.OmemoEnabled == true, "OMEMO to be switched on");
+            await Until(() => api.Client is { OmemoEnabled: true, IsConnected: true }, "OMEMO to be switched on");
 
             // Waits out whatever the connection set off - the gate serialises
             // the two - and then asks once itself, which is what a second

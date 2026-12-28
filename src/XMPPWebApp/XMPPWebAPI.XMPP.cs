@@ -152,6 +152,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 if (ReferenceEquals(client, Client))
                     LastConnectionError = null;
 
+                await TakeOmemoKeysAsync(client);
+
                 await client.ConnectAsync(CancellationToken);
 
             }
@@ -967,6 +969,81 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
         #endregion
 
+        #region (private) TakeOmemoKeysAsync(Client)
+
+        /// <summary>
+        /// XEP-0384: has the keys in hand before the connection is made.
+        /// </summary>
+        /// <remarks>
+        /// What was sent encrypted while this program was not running is
+        /// delivered on the first presence, before the connection counts as
+        /// connected - and only once. With the keys fetched after that, every
+        /// one of those messages was lost.
+        ///
+        /// Here and not where the client is made: at that point the client
+        /// before it may still be running on the same file, and two that each
+        /// hold a copy of it write over one another's sessions.
+        ///
+        /// A file that cannot be read is no reason not to connect.
+        /// <see cref="SwitchOmemoOnAsync"/> comes across it again and says so
+        /// on the page.
+        /// </remarks>
+        private async Task TakeOmemoKeysAsync(XMPPClient Client)
+        {
+
+            if (OmemoDirectory is null || Client.OmemoEnabled)
+                return;
+
+            await switchingOnOmemo.WaitAsync();
+
+            try
+            {
+                if (ReferenceEquals(Client, this.Client))
+                    LoadOmemoKeys(Client);
+            }
+            catch (Exception e)
+            {
+                logger.LogError("The OMEMO keys could not be read: {Error}", e.Message);
+            }
+            finally
+            {
+                switchingOnOmemo.Release();
+            }
+
+        }
+
+        /// <summary>
+        /// Reads the keys of this account, once per client. Under the gate.
+        /// </summary>
+        private void LoadOmemoKeys(XMPPClient Client)
+        {
+
+            if (Client.OmemoEnabled)
+                return;
+
+            // The directory before the file: OmemoFileStore creates what is
+            // missing, but with whatever the umask gives. What lies in there is
+            // the identity key and every chain key of every session - on Unix
+            // that wants 0700 around it, and this is the call that sets it.
+            OwnerOnlyFile.CreateDirectory(OmemoDirectory!);
+
+            Client.UseOmemo(new OmemoFileStore(OmemoStorePath(Client.BareJid)));
+
+            // Blind trust before verification, said out loud although it is the
+            // default of the library as well. It decides what happens with a
+            // device nobody has compared a fingerprint with, and a security
+            // decision that is only a default is one nobody made.
+            //
+            // For receiving it changes nothing - a message that decrypts is
+            // shown whatever one thinks of the device it came from, and the
+            // rating travels with the line. It is the switch that decides the
+            // sending, and it is set where the decision belongs.
+            Client.Omemo!.TrustNewDevicesBlindly = true;
+
+        }
+
+        #endregion
+
         #region (internal) SwitchOmemoOnAsync(Client)
 
         /// <summary>
@@ -991,8 +1068,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// devices they can see. Gated on "is OMEMO on" that state lasted the
         /// whole run of the program. Gated on this, the next connection mends
         /// it - and the key material is kept, which is also what keeps a retry
-        /// from changing this account's fingerprint; the store built below is
-        /// not read a second time.
+        /// from changing this account's fingerprint; the file is not read a
+        /// second time.
         ///
         /// Internal rather than private for the same reason as the sending: the
         /// gate is the whole of what this method decides, and reaching it
@@ -1028,16 +1105,14 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 if (Client.OmemoAnnounced || !ReferenceEquals(Client, this.Client))
                     return;
 
-                // The directory before the file: OmemoFileStore creates what is
-                // missing, but with whatever the umask gives. What lies in
-                // there is the identity key and every chain key of every
-                // session - on Unix that wants 0700 around it, and this is the
-                // call that sets it.
-                OwnerOnlyFile.CreateDirectory(OmemoDirectory);
+                // In hand already, unless reading them failed before the
+                // connection was made. The error is then raised here once more,
+                // and this time somebody is told.
+                LoadOmemoKeys(Client);
 
-                var store = new OmemoFileStore(OmemoStorePath(Client.BareJid));
-
-                if (!await Client.EnableOmemoAsync(store))
+                // With the keys in hand the store is not looked at, so none is
+                // opened a second time: this only announces.
+                if (!await Client.EnableOmemoAsync())
                 {
 
                     logger.LogWarning("OMEMO: the device list or the bundle was not published; " +
@@ -1056,19 +1131,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
                 }
 
-                // Blind trust before verification, said out loud although it is
-                // the default of the library as well. It decides what happens
-                // with a device nobody has compared a fingerprint with, and a
-                // security decision that is only a default is one nobody made.
-                //
-                // For receiving it changes nothing - a message that decrypts is
-                // shown whatever one thinks of the device it came from, and the
-                // rating travels with the line. It is the switch that will
-                // decide the sending, and it is set where the decision belongs.
-                Client.Omemo!.TrustNewDevicesBlindly = true;
-
                 logger.LogInformation("OMEMO: device {Device} announced, fingerprint {Fingerprint}",
-                                      Client.Omemo.Identity.DeviceId,
+                                      Client.Omemo!.Identity.DeviceId,
                                       Client.Omemo.Fingerprint);
 
                 // So that the page learns the fingerprint without a reload.
@@ -1688,9 +1752,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// XEP-0384: what this side can and cannot do with encryption.
         /// </summary>
         /// <remarks>
-        /// Reading and writing are named separately although they are now the
-        /// same answer, because they are different capabilities and one of them
-        /// could stop working on its own. What this cannot say is whether a
+        /// Reading and writing are named separately because they are different
+        /// capabilities: one can encrypt before anybody has heard of this device,
+        /// and nobody writes to it encrypted until they have. What this cannot say is whether a
         /// <i>particular</i> message will be encrypted - that depends on the
         /// devices of the far end and on the switch for that conversation, and
         /// it is answered per line rather than guessed at here.
@@ -1699,7 +1763,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
             => new (
                    new JProperty("configured",   OmemoDirectory is not null),
-                   new JProperty("receiving",    Client.OmemoEnabled),
+
+                   // Announced, because that is what the page says about it: the
+                   // keys are in hand before anybody has heard of this device.
+                   new JProperty("receiving",    Client.OmemoAnnounced),
+
                    new JProperty("sending",      Client.OmemoEnabled),
                    new JProperty("deviceId",     Client.Omemo?.Identity.DeviceId),
                    new JProperty("fingerprint",  Client.Omemo?.Fingerprint)

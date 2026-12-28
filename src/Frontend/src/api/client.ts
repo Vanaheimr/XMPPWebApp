@@ -147,9 +147,9 @@ export interface Message {
 /**
  * XEP-0384: what this side can do with encryption.
  *
- * Reading and writing stay separate although they are the same answer today -
- * they are different capabilities, and one of them could stop working on its
- * own. Neither says whether a *particular* message will be encrypted: that
+ * Reading and writing are different capabilities: this app can encrypt before
+ * anybody has heard of its device, and nobody writes to it encrypted until they
+ * have. Neither says whether a *particular* message will be encrypted: that
  * depends on the devices at the far end and on the switch for that
  * conversation, and every line says for itself.
  */
