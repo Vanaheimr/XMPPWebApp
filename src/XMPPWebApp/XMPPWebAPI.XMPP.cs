@@ -278,6 +278,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
                 AccountFile.Delete();
 
+                if (Settings is not null)
+                    JoinedRooms.RemoveAll(Settings.BareJID);
+
                 await ReplaceClientAsync(null, null, AccountSource.None);
 
                 Chats.Clear();
@@ -322,6 +325,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             var since         = DateTimeOffset.UtcNow - HistoryWindow;
             var messageCount  = 0;
             var chatCount     = 0;
+            var newest        = DateTimeOffset.MinValue;
 
             foreach (var peer in Archive.Conversations())
             {
@@ -340,10 +344,15 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
                 Chats.LoadHistory(peer, messages);
 
+                if (messages[^1].Timestamp > newest)
+                    newest = messages[^1].Timestamp;
+
                 messageCount += messages.Count;
                 chatCount++;
 
             }
+
+            newestLoaded = newest;
 
             if (messageCount > 0)
                 logger.LogInformation("{Messages} archived message(s) in {Chats} conversation(s) were loaded from '{Root}'",
@@ -446,6 +455,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
             var client = Settings.CreateClient(loggerFactory);
 
+            // Nobody sits in front of this process to press the button again,
+            // and a server that is away for a night is back in the morning.
+            client.Connection.KeepReconnecting = true;
+
             client.OnMessage             += (timestamp, sender, message,      ct) => { if (Mine(sender)) HandleMessage    (message);      return Task.CompletedTask; };
             client.OnEncryptedMessage    += (timestamp, sender, message, omemo, ct) => { if (Mine(sender)) HandleEncrypted(message, omemo); return Task.CompletedTask; };
             client.OnRawXml              += (timestamp, sender, xml,      ct) => { if (Mine(sender)) HandleRawXml(xml);            return Task.CompletedTask; };
@@ -478,7 +491,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             // list for ever, and in an encrypted room that is not cosmetic -
             // the count of who can read this would be wrong.
             client.OnRoomJoined          += (timestamp, sender, room,         ct) => { if (Mine(client)) RoomJoined(client, room);      return Task.CompletedTask; };
-            client.OnRoomLeft            += (timestamp, sender, room, why,    ct) => { if (Mine(client)) Rooms.Left(room.Address);      return Task.CompletedTask; };
+            client.OnRoomLeft            += (timestamp, sender, room, why,    ct) => { if (Mine(client)) RoomLeft  (client, room, why); return Task.CompletedTask; };
 
             // XEP-0359: an encrypted line of ours came back from its room. It
             // cannot be read - no OMEMO element carries a key for the device
@@ -504,7 +517,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                                 if (!Mine(client))
                                                     return Task.CompletedTask;
 
-                                                Rooms.Left(destroyed.Room);
+                                                ForgetRoom(destroyed.Room);
 
                                                 PublishNotice("warning",
                                                               $"{destroyed.Room} has been taken down" +
@@ -527,7 +540,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             client.OnRosterItemRemoved   += (timestamp, sender, jid,          ct) => { if (Mine(sender)) Chats.RemoveContact(jid);                                      return Task.CompletedTask; };
             client.OnSubscriptionRequest += (timestamp, sender, from, status, ct) => { if (Mine(sender)) Chats.SetPendingRequest(from.Bare, true);                      return Task.CompletedTask; };
 
-            client.OnError               += (timestamp, sender, error,        ct) => { if (Mine(sender)) PublishNotice("error",   error);                                                 return Task.CompletedTask; };
+            client.OnError               += (timestamp, sender, error,        ct) => { if (Mine(sender)) HandleError(client, error);                                                      return Task.CompletedTask; };
             client.OnSpoofingAttempt     += (timestamp, sender, details,      ct) => { if (Mine(sender)) PublishNotice("warning", $"Spoofing attempt fended off: {details}");             return Task.CompletedTask; };
             client.OnStanzaError         += (timestamp, sender, from, error,  ct) => { if (Mine(sender)) PublishNotice("error",   $"{from?.ToString() ?? "The server"} refused a stanza: {error}"); return Task.CompletedTask; };
             client.OnStreamError         += (timestamp, sender, error,        ct) => { if (Mine(sender)) PublishNotice("error",   $"The server ended the stream: {error}");               return Task.CompletedTask; };
@@ -547,122 +560,6 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         #endregion
 
 
-        /// <summary>
-        /// How much of the server's archive is taken in when a connection
-        /// comes up.
-        /// </summary>
-        /// <remarks>
-        /// A page and not everything there is. What this is for is the gap
-        /// since the app was last running, not a second copy of the whole
-        /// history - the store keeps a bounded number per conversation anyway,
-        /// and asking for more than it can hold only fills memory to have it
-        /// thrown away again.
-        /// </remarks>
-        private const Int32 ArchiveBackfill = 50;
-
-        #region (private) FillFromArchiveAsync (Client)
-
-        /// <summary>
-        /// XEP-0313: takes what the server kept into the conversation list.
-        /// </summary>
-        /// <remarks>
-        /// <b>What this app keeps on disk is not the only copy any more.</b>
-        /// Until now a conversation held what happened while this process was
-        /// running; anything said to this account on another device, or while
-        /// it was switched off, was simply not here. The server's archive is
-        /// what fills that in - and is the reason a second device is possible
-        /// at all.
-        ///
-        /// Two things make it harmless to run on every connect:
-        ///
-        /// <list type="bullet">
-        ///   <item>the store already refuses a message whose id it has, so
-        ///         filling in twice adds nothing;</item>
-        ///   <item>what comes in this way is marked as archived, so it does not
-        ///         count as unread. Fifty messages somebody read last year on
-        ///         another device must not arrive here as fifty new ones.</item>
-        /// </list>
-        ///
-        /// <b>What the server keeps is the server's decision</b>, not this
-        /// app's: Prosody by default keeps only what was exchanged with
-        /// somebody in the roster, and a server may keep nothing at all. An
-        /// empty answer is therefore not a fault, and neither is a refusal -
-        /// both simply leave what is on disk as the whole of it.
-        /// </remarks>
-        private async Task FillFromArchiveAsync(XMPPClient Client)
-        {
-
-            try
-            {
-
-                var page = await Client.QueryArchiveAsync(max: ArchiveBackfill, before: "");
-
-                if (page is null || page.Empty)
-                    return;
-
-                var me = Client.BareJid;
-
-                foreach (var entry in page.Messages)
-                {
-
-                    var message = entry.Message;
-
-                    if (String.IsNullOrEmpty(message.Text) ||
-                        message.Type is MessageType.GroupChat or MessageType.Error)
-                    {
-                        continue;
-                    }
-
-                    // An archive holds both directions, and which one this is
-                    // decides where it belongs: the conversation is always the
-                    // *other* end, whoever did the talking.
-                    var outgoing = message.From.Bare == me;
-
-                    if (outgoing)
-                        Chats.AddOutgoing(
-                            message.To.Bare,
-                            message.MessageId ?? entry.ArchiveId,
-                            message.Text,
-                            entry.Timestamp,
-                            RepliesTo:  message.RepliesTo?.Id,
-                            Quote:      message.Quote,
-
-                            // XEP-0066, out of the archived stanza - the
-                            // library reads it there as it does on the wire.
-                            // A file shared a year ago is still a file, and
-                            // this is the one path onto which a message
-                            // arrives that nothing here saw arrive.
-                            Declared:   message.FileUrl
-                        );
-
-                    else
-                        Chats.AddIncoming(
-                            message.FromBareJid,
-                            message.From.ToString(),
-                            message.MessageId ?? entry.ArchiveId,
-                            message.Text,
-                            entry.Timestamp,
-                            Corrects:   message.ReplacesId,
-                            RepliesTo:  message.RepliesTo?.Id,
-                            Quote:      message.Quote,
-                            Archived:   true,
-                            Declared:   message.FileUrl
-                        );
-
-                }
-
-            }
-            catch (Exception e)
-            {
-                // An archive that will not answer is not a reason to lose the
-                // connection: what is on disk stays the whole of it.
-                logger.LogWarning("The archive could not be read: {Error}", e.Message);
-            }
-
-        }
-
-        #endregion
-
         #region (private) HandleMessage   (Message)
 
         private void HandleMessage(XMPPMessage Message)
@@ -675,6 +572,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             {
                 return;
             }
+
+            NoteSeen(Message.From, Message.MessageId);
 
             // A decrypted message is heard here as well - the library raises
             // it a second time for whoever does not know OMEMO - and it has
@@ -1379,6 +1278,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (String.IsNullOrEmpty(Carbon.Body))
                 return;
 
+            NoteSeen(Carbon.OriginalFrom, Carbon.MessageId);
+
             // XEP-0424, seen from another device of ours: either it took back
             // a line of ours, or it received the far end taking back one of
             // theirs. Before the line is filed, for the reason HandleMessage
@@ -1656,6 +1557,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
                 ConnectedAt          = DateTimeOffset.UtcNow;
                 LastConnectionError  = null;
+                lastErrorWhileDown   = null;
 
                 // Whatever the roster holds at this point goes into the list;
                 // whatever arrives later comes through the roster events.
@@ -1674,6 +1576,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 // takes its time must not hold up the first message.
                 _ = FillFromArchiveAsync(Client);
 
+                // XEP-0045: and the rooms. Not awaited either, and here it
+                // could not be: a room answers through the very connection
+                // whose state change this is.
+                _ = RejoinRoomsAsync(Client);
+
                 // Not awaited, and it must not be: this runs inside the
                 // connection's own state change, and switching OMEMO on is two
                 // round trips to the server. Whatever goes wrong in there is
@@ -1690,6 +1597,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 // Nobody is online as far as this side can tell any more.
                 foreach (var item in Client.Roster.Items)
                     Chats.SetPresence(item.BareJid, PresenceState.Offline, null);
+
+                // Nor is this side in any room. Left standing as they were they
+                // would invite somebody to type into them.
+                Rooms.Interrupted();
 
             }
 

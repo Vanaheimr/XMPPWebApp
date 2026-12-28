@@ -315,6 +315,41 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Rooms
         }
 
         /// <summary>
+        /// Out of a room - or of all of them - without having left it: the
+        /// connection is gone, or the service is.
+        /// </summary>
+        /// <remarks>
+        /// The row and its lines stay, because we are going back; who is there
+        /// does not, because nobody can tell any more. It stands as "joining",
+        /// which is what it is from the first moment on.
+        /// </remarks>
+        public void Interrupted(JID? Jid = null)
+        {
+            lock (@lock)
+            {
+
+                foreach (var room in rooms.Values)
+                {
+
+                    if (room.State != RoomState.Joined ||
+                        (Jid is not null && room.Jid != Jid.Value.Bare))
+                    {
+                        continue;
+                    }
+
+                    room.State          = RoomState.Joining;
+                    room.CannotEncrypt  = "the room has not been entered";
+
+                    room.Occupants.Clear();
+
+                    Changed(room);
+
+                }
+
+            }
+        }
+
+        /// <summary>
         /// Out of the room - by choice or not.
         /// </summary>
         /// <remarks>

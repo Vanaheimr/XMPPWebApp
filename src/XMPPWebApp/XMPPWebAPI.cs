@@ -291,6 +291,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             this.AccountFile    = AccountFile;
             this.Chats          = Chats ?? new ChatStore();
             this.Rooms          = new RoomStore();
+            this.JoinedRooms    = new JoinedRooms(DataDirectory.Length == 0
+                                                      ? null
+                                                      : Path.Combine(DataDirectory, XMPPWebApp.Rooms.JoinedRooms.DefaultFileName));
             this.Archive        = Archive;
             this.HistoryWindow  = HistoryWindow ?? ChatArchive.DefaultHistoryWindow;
             this.OmemoDirectory = OmemoDirectory;
@@ -1054,6 +1057,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (outcome.Room!.WasCreated && !await client.CreateInstantRoomAsync(jid))
                 logger.LogWarning("{Room} was created and stayed locked: nobody else can enter it", jid);
 
+            JoinedRooms.Add(client.BareJid, jid, outcome.Room.Nick);
+
             RoomJoined(client, outcome.Room);
 
             Rooms.TrySnapshot(jid, out var sequence, out var summary, out _);
@@ -1084,12 +1089,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (!TryParseChatJID(Request.TryGetURLParameter("jid"), out var jid, out var error))
                 return ErrorJSON(Request, HTTPStatusCode.BadRequest, error);
 
+            // Before the room is told, and not after: whoever is just being
+            // brought back into it looks here to find out that they no longer
+            // want to be.
+            if (Settings is not null)
+                JoinedRooms.Remove(Settings.BareJID, jid);
+
             if (Client is { IsConnected: true } client)
                 await client.LeaveRoomAsync(jid);
 
             // Out of the list either way. A room this app is not connected to is
             // one it is not in, whatever the service still thinks.
-            Rooms.Left(jid);
+            ForgetRoom(jid);
 
             return NoContent(Request);
 
@@ -2072,7 +2083,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             }
 
             else
-                await client.Connection.SendMessageAsync(Jid, Body, corrects: line.Id);
+                NoteSeen(client.BareJid,
+                         await client.Connection.SendMessageAsync(Jid, Body, corrects: line.Id));
 
             return (Chats.CorrectOutgoing(Jid, line.Id, Body), null);
 
@@ -3022,6 +3034,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                : default;
             var clientId = Request.RemoteSocket.ToString();
 
+            // The ids count from one at every start of this process, while a
+            // page that was open before it goes on asking from where it was. An
+            // id this process has not reached is therefore one of an earlier
+            // process - and taken at its word, nothing would be sent until the
+            // count had caught up with it: a page that says "connected" and
+            // stays silent.
+            var lastEventId = Request.GetHeaderField(HTTPRequestHeaderField.LastEventId);
+
+            if (lastEventId > Events.LastEventId)
+                lastEventId = 0;
+
             return Task.FromResult(
                        new HTTPResponse.Builder(Request) {
 
@@ -3048,7 +3071,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
                                    await foreach (var httpEvent in Events.GetAllEventsGreater(
                                                                        clientId,
-                                                                       Request.GetHeaderField(HTTPRequestHeaderField.LastEventId),
+                                                                       lastEventId,
                                                                        Request.CancellationToken
                                                                    ))
                                    {

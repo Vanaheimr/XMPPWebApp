@@ -32,7 +32,7 @@ that talks to it.
 > OMEMO protects the wire and the server, not the disk of the machine that was
 > meant to read it. That is a decision, not an oversight, and it means the
 > machine this runs on is the trust boundary. The server's archive is read when
-> a connection comes up (XEP-0313) and filled in behind what is on disk, which
+> a connection comes up (XEP-0313), on from where the last reading ended, which
 > is what makes a second device see anything at all; asking it for older pages
 > on demand is not here yet. Rooms are here since D126 and live in a **view of
 > their own** (XEP-0045) — the conversation list, the archive and that screen
@@ -64,7 +64,8 @@ that talks to it.
   page: JID, password, optionally the WebSocket endpoint, and a few knobs
   (minimum SASL mechanism, allow `ws://`, trust a changed announcement). Save,
   and the web app writes the settings to a git-ignored file, connects with
-  SCRAM-SHA-256, and reconnects after a break. The next start reads the file
+  SCRAM-SHA-256, and after a break tries again until the server is back,
+  however long that takes. The next start reads the file
   and goes straight to the chat; a gear in the corner returns to the page to
   change the account or reconnect.
 - **One login for the page, configurable too.** Whoever opens the site sees a
@@ -104,7 +105,9 @@ that talks to it.
   change that from the header, and is asked first, because it makes everybody in
   the room visible to everybody else. Entering a room that does not exist
   creates it, and unlocks it, which is a step that is easy to miss and leaves a
-  room only its creator can enter.
+  room only its creator can enter. **A room is left by leaving it**: after a
+  lost connection and after a restart this app goes back into the ones nobody
+  has left, which it keeps in `joined-rooms.json` in the data directory.
 - **Said again, and taken back.** The up arrow in an empty composer puts the
   last line you said back into it (XEP-0308); what goes out is the complete new
   text, and the line keeps its place with an *edited* mark instead of jumping to
@@ -250,9 +253,11 @@ that talks to it.
 Not implemented: MIX (XEP-0369), Jingle, blocking (XEP-0191), in-band
 registration of an account, and sending a private word inside a room — this app
 reads one and marks it, and has no way to answer it anywhere but in the room.
-Asking the server's archive for older pages on demand is not here either: what a
-connection brings up is filled in behind what is on disk, and nothing reaches
-further back than that. Nor a way to *accept* a changed OMEMO identity key — and
+Asking the server's archive for older pages on demand is not here either: the
+first connection takes in the newest fifty messages, every later one whatever
+has been added since, and nothing reaches further back than that. What was sent
+encrypted is not decrypted out of that archive; the page says so when a message
+was missed that way. Nor a way to *accept* a changed OMEMO identity key — and
 no button for it either, because a decision asked of somebody who has not been
 given the means to make it is worse than the question. The full picture of what
 the library speaks is in the
@@ -815,6 +820,7 @@ src/XMPPWebApp/                  the C# process (net11.0)
     Program.cs                   arguments, HTTP server, account file, the first account
     XMPPWebAPI.cs                the JSON API and the event stream, on Hermod's HTTPExtAPI
     XMPPWebAPI.XMPP.cs           the account, the client made from it, which XMPP events end up where
+    XMPPWebAPI.CatchUp.cs        after connecting: the server's archive, and back into the rooms
     PrivatePaths.cs              where this program keeps what is nobody else's business
     Account/AccountSettings.cs   one account: what the page asks for and the file keeps
     Account/AccountFile.cs       reading and writing the account file
@@ -823,7 +829,9 @@ src/XMPPWebApp/                  the C# process (net11.0)
     Chats/ChatMessage.cs         one line, one conversation, as JSON
     Chats/ChatArchive.cs         the conversations on disk: writing, and reading back
     Chats/ChatArchivePaths.cs    where a conversation goes, and what a JID may become
+    Chats/ServerArchivePosition.cs  how far the server's archive has been read
     Chats/PlaintextChats.cs      the conversations encryption is turned off for
+    Rooms/JoinedRooms.cs         the rooms to go back into
     StanzaTrace.cs               what went over the wire, and what of it may be shown
     Chats/MediaLinks.cs          which link in a body is a shared file
     Chats/MediaStore.cs          fetching one, and refusing most others

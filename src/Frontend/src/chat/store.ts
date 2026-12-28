@@ -116,6 +116,13 @@ export class ChatStore {
 
         source.addEventListener('open', () => {
             this.streamConnected = true;
+
+            // Whatever is remembered belongs to the stream before this one, and
+            // the server behind it may have been restarted since: its sequence
+            // numbers then begin again, and an old entry with a high number
+            // would be laid over the fresh snapshot as if it were news.
+            this.recent = [];
+
             this.emit({ type: 'stream' });
             void this.refresh();
         });
@@ -321,6 +328,9 @@ export class ChatStore {
 
             for (const jid of Array.from(this.messages.keys()))
                 await this.loadMessages(jid);
+
+            if (this.rooms.size > 0)
+                await this.loadRooms();
 
         }
         catch (error)

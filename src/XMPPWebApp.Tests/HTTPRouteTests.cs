@@ -837,6 +837,45 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
         #endregion
 
+        #region AStreamFromBeforeARestart_IsNotSilent()
+
+        /// <summary>
+        /// A page that was open before this process started asks for the events
+        /// after an id this process has not reached yet.
+        /// </summary>
+        /// <remarks>
+        /// Taken at its word it was sent nothing until the count had caught up
+        /// - a page saying "connected" that stays silent, for as long as the
+        /// number is high. That is what a browser does on its own after every
+        /// restart, as long as its session is still good.
+        /// </remarks>
+        [Test]
+        public async Task AStreamFromBeforeARestart_IsNotSilent()
+        {
+
+            using var browser = Browser();
+
+            await SignIn(browser);
+
+            browser.DefaultRequestHeaders.Add("Last-Event-ID", "100000");
+
+            using var listener = new Listener(browser);
+
+            const String chat = "after-the-restart@example.org";
+
+            var opened = await PostJSON(browser, "api/v1/chats",
+                                        new JObject(new JProperty("jid", chat)));
+
+            Assert.That(opened.IsSuccessStatusCode, Is.True, await ErrorOf(opened));
+
+            Assert.That(await listener.WaitToHearOfAsync(chat, TimeSpan.FromSeconds(10)),
+                        Is.True,
+                        "the stream stayed silent because of an id from an earlier process");
+
+        }
+
+        #endregion
+
         #region ARevokedSession_StopsReceivingEvents()
 
         /// <summary>

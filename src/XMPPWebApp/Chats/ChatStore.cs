@@ -498,6 +498,19 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         }
 
         /// <summary>
+        /// Whether a line of that time could have been here and have gone:
+        /// only the recent past of a conversation is held.
+        /// </summary>
+        public Boolean MayHaveDropped(JID             Chat,
+                                      DateTimeOffset  When)
+        {
+            lock (@lock)
+                return !chats.TryGetValue(Chat.Bare, out var conversation) ||
+                       conversation.Messages.Count == 0                    ||
+                       conversation.Messages[0].Timestamp >= When;
+        }
+
+        /// <summary>
         /// XEP-0308: replaces the text of a line this app sent here.
         /// </summary>
         /// <param name="Chat">The conversation.</param>

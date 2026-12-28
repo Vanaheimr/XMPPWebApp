@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 
@@ -375,6 +376,80 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
             }
 
         }
+
+        #endregion
+
+
+        #region ServerPositionOf(Account) / SaveServerPosition(Account, Position)
+
+        /// <summary>
+        /// What the file saying how far the server's archive was read is called.
+        /// </summary>
+        public const String ServerPositionFileName = "server-archive.json";
+
+        /// <summary>
+        /// XEP-0313: how far the server's archive of this account has been taken
+        /// in here, or null when it never was.
+        /// </summary>
+        /// <remarks>
+        /// Beside the conversations it speaks of, so that the two go together:
+        /// whoever deletes the one starts over with the other as well.
+        /// </remarks>
+        public ServerArchivePosition? ServerPositionOf(JID Account)
+        {
+
+            var path = ServerPositionPath(Account);
+
+            if (!File.Exists(path))
+                return null;
+
+            try
+            {
+
+                // Read as text: a date turned into a date by the parser loses
+                // its offset on the way.
+                using var reader = new JsonTextReader(new StringReader(File.ReadAllText(path))) {
+                                       DateParseHandling = DateParseHandling.None
+                                   };
+
+                var json = JObject.Load(reader);
+
+                return DateTimeOffset.TryParse(json["timestamp"]?.Value<String>(),
+                                               CultureInfo.InvariantCulture,
+                                               DateTimeStyles.AssumeUniversal,
+                                               out var timestamp)
+                           ? new ServerArchivePosition(json["id"]?.Value<String>(), timestamp)
+                           : null;
+
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("'{Path}' could not be read: {Error}", path, e.Message);
+                return null;
+            }
+
+        }
+
+        public void SaveServerPosition(JID                    Account,
+                                       ServerArchivePosition  Position)
+        {
+
+            var path = ServerPositionPath(Account);
+
+            OwnerOnlyFile.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+
+            OwnerOnlyFile.Write(path,
+                                new JObject(
+                                    new JProperty("id",         Position.Id),
+                                    new JProperty("timestamp",  Position.Timestamp.ToString("o", CultureInfo.InvariantCulture))
+                                ).ToString());
+
+        }
+
+        private String ServerPositionPath(JID Account)
+
+            => System.IO.Path.Combine(ChatArchivePaths.AccountDirectory(Root, Account.Bare.ToString()),
+                                      ServerPositionFileName);
 
         #endregion
 
