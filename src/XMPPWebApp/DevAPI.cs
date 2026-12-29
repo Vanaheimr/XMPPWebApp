@@ -84,8 +84,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
             this.MapJSONEventSource(
                 reloadEvents,
-                HTTPPath.Parse("/reload"),
-                RequireAuthentication:  false
+                HTTPPath.Parse("/reload")
             );
 
             debounce = new Timer(_ => Publish(), null, Timeout.Infinite, Timeout.Infinite);
