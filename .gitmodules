@@ -22,8 +22,9 @@
 #
 # The layout under libs/ is the same side-by-side one, which is what lets the
 # libraries keep reaching for each other unchanged: Ratatoskr finds Hermod at
-# ..\..\Hermod, Hermod finds Styx at ..\..\Styx, and Styx finds
-# MetrologicalCBOR.NET at ..\..\MetrologicalCBOR.NET.
+# ..\..\Hermod, Hermod finds Styx at ..\..\Styx and TOTP.NET at
+# ..\..\TOTP.NET, and Styx finds MetrologicalCBOR.NET at
+# ..\..\MetrologicalCBOR.NET.
 #
 # The branch is named on every entry so that `git submodule update --remote`
 # means the same thing in every clone. Without it, --remote follows the default
@@ -51,6 +52,12 @@
 [submodule "libs/MetrologicalCBOR.NET"]
 	path = libs/MetrologicalCBOR.NET
 	url = https://github.com/Vanaheimr/MetrologicalCBOR.NET.git
+	branch = master
+# TOTP.NET is here because Hermod is: since 28 Dec 2026 Hermod.csproj references
+# it as a sibling, ..\..\TOTP.NET, and does not build without it.
+[submodule "libs/TOTP.NET"]
+	path = libs/TOTP.NET
+	url = https://github.com/Vanaheimr/TOTP.NET.git
 	branch = master
 [submodule "libs/Ratatoskr"]
 	path = libs/Ratatoskr

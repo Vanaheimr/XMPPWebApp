@@ -64,7 +64,7 @@ jobs:
       # the PATH, actions/checkout falls back to downloading a tarball through
       # the REST API, and that mode cannot do submodules at all — it stops with
       # "Input 'submodules' not supported when falling back to download using
-      # the GitHub REST API". The four libraries this program is built from ARE
+      # the GitHub REST API". The five libraries this program is built from ARE
       # submodules, so the checkout below has to be a real clone.
       #
       # The rest is what a bare debian:13 needs before setup-dotnet can install
@@ -76,12 +76,13 @@ jobs:
         if: runner.os == 'Linux'
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 tzdata xz-utils
 
-      # submodules: true rather than recursive — none of the four has submodules
+      # submodules: true rather than recursive — none of the five has submodules
       # of its own. What this checks out are the PINS: the revisions of Hermod,
-      # Ratatoskr, Styx and MetrologicalCBOR.NET that this very commit says it was built against. That
-      # is the whole point of a gate, and also its blind spot, because a pin does
-      # not move on its own and a breaking change upstream can therefore never
-      # turn this red. nightly.yml is where the tips of those branches are tried.
+      # Ratatoskr, Styx, MetrologicalCBOR.NET and TOTP.NET that this very commit
+      # says it was built against. That is the whole point of a gate, and also its
+      # blind spot, because a pin does not move on its own and a breaking change
+      # upstream can therefore never turn this red. nightly.yml is where the tips
+      # of those branches are tried.
       - uses: actions/checkout@v7
         with:
           submodules: true

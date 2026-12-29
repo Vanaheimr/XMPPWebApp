@@ -276,8 +276,8 @@ the library speaks is in the
 
 ## Getting started
 
-Ratatoskr, Hermod, Styx and MetrologicalCBOR.NET are **submodules** under
-`libs/`, so one clone is the whole build:
+Ratatoskr, Hermod, Styx, MetrologicalCBOR.NET and TOTP.NET are **submodules**
+under `libs/`, so one clone is the whole build:
 
 ```bash
 git clone --recurse-submodules https://github.com/Vanaheimr/XMPPWebApp.git
@@ -869,13 +869,13 @@ src/Frontend/                    npm project (webpack, TypeScript, SCSS)
     src/webauthn.ts              base64url, and nothing else - which is why it can be tested
     tests/                       node --test
     dist/                        webpack output (generated, git-ignored)
-libs/Ratatoskr, libs/Hermod, libs/Styx, libs/MetrologicalCBOR.NET
+libs/Ratatoskr, libs/Hermod, libs/Styx, libs/MetrologicalCBOR.NET, libs/TOTP.NET
                                  git submodules, pinned
 ```
 
 The dependency chain runs `XMPPWebApp → Ratatoskr → Hermod → Styx →
-MetrologicalCBOR.NET`. The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPWebApp`; the
-protocol types come from `org.GraphDefined.Vanaheimr.Ratatoskr`.
+MetrologicalCBOR.NET`, and Hermod also needs `TOTP.NET`. The namespace of this
+application is `org.GraphDefined.Vanaheimr.XMPPWebApp`; the protocol types come from `org.GraphDefined.Vanaheimr.Ratatoskr`.
 
 ## License
 
