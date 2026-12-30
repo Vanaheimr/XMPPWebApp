@@ -19,6 +19,8 @@
 
 using System.Net;
 using System.Text;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 using Microsoft.Extensions.Logging;
 
@@ -249,6 +251,43 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                                     new JProperty("password", WithPassword ?? Password)));
 
         /// <summary>
+        /// A clock that shows the time it was made, for ever.
+        /// </summary>
+        private sealed class StoppedClock : TimeProvider
+        {
+
+            private readonly DateTimeOffset now = DateTimeOffset.UtcNow;
+
+            public override DateTimeOffset GetUtcNow() => now;
+
+        }
+
+        /// <summary>
+        /// The clock the ration of sign-ins refills by.
+        /// </summary>
+        /// <remarks>
+        /// Internal to Hermod, which holds it still in its own tests for the
+        /// same reason. Should it be renamed there, this throws a
+        /// MissingMethodException and does not pass quietly.
+        /// </remarks>
+        [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_RationClock")]
+        private static extern void SetRationClock(HTTPExtAPI API, TimeProvider Clock);
+
+        /// <summary>
+        /// Signs in with a wrong password, and says what came back and how long
+        /// it took.
+        /// </summary>
+        private static async Task<(HttpResponseMessage Response, TimeSpan Took)> GuessWrong(HttpClient Browser)
+        {
+
+            var started  = Stopwatch.GetTimestamp();
+            var response = await SignIn(Browser, "no");
+
+            return (response, Stopwatch.GetElapsedTime(started));
+
+        }
+
+        /// <summary>
         /// What the two account routes ask for beside the session: proof that
         /// the person is still there.
         /// </summary>
@@ -367,42 +406,63 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         /// 600 000 rounds of PBKDF2; a refusal that never gets that far costs a
         /// dictionary lookup. If the order were the other way round the two
         /// would take the same time.
+        ///
+        /// Neither may depend on how busy the machine is, and both did. One
+        /// attempt comes back every six seconds, so ten slow ones earned an
+        /// eleventh, and it was answered 401: the ration's clock stands still
+        /// here. And one refusal that had to wait for a processor can take
+        /// longer than one verification: what is compared is the fastest of
+        /// ten, because a busy machine makes things slower and never faster.
+        /// The refusal has to be twice as fast, so that chance does not decide
+        /// between two that cost the same.
         /// </remarks>
         [Test]
         public async Task TooManyAttempts_Answer429_BeforeAnyHashing()
         {
 
+            SetRationClock(api!, new StoppedClock());
+
             using var browser = Browser();
 
-            var firstStarted = DateTimeOffset.UtcNow;
-            var first        = await SignIn(browser, "no");
-            var hashingTook  = DateTimeOffset.UtcNow - firstStarted;
+            var fastestVerification = TimeSpan.MaxValue;
 
-            Assert.That(first.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized), "the first of ten");
+            for (var attempt = 1; attempt <= 10; attempt++)
+            {
 
-            for (var attempt = 2; attempt <= 10; attempt++)
-                Assert.That((await SignIn(browser, "no")).StatusCode,
+                var (response, took) = await GuessWrong(browser);
+
+                Assert.That(response.StatusCode,
                             Is.EqualTo(HttpStatusCode.Unauthorized),
                             $"attempt {attempt}");
 
-            var refusedStarted  = DateTimeOffset.UtcNow;
-            var refused         = await SignIn(browser, "no");
-            var refusalTook     = DateTimeOffset.UtcNow - refusedStarted;
+                if (took < fastestVerification)
+                    fastestVerification = took;
 
-            var retryAfter = refused.Headers.RetryAfter?.Delta;
+            }
 
-            Assert.Multiple(() =>
+            var fastestRefusal = TimeSpan.MaxValue;
+
+            for (var attempt = 11; attempt <= 20; attempt++)
             {
 
-                Assert.That(refused.StatusCode,  Is.EqualTo(HttpStatusCode.TooManyRequests), "the eleventh");
+                var (response, took) = await GuessWrong(browser);
 
-                Assert.That(retryAfter,          Is.Not.Null, "and it says when it is worth asking again");
-                Assert.That(retryAfter!.Value,   Is.GreaterThan(TimeSpan.Zero));
+                Assert.That(response.StatusCode,
+                            Is.EqualTo(HttpStatusCode.TooManyRequests),
+                            $"attempt {attempt}");
 
-                Assert.That(refusalTook,         Is.LessThan(hashingTook),
-                            "and it cost less than a verification does, which is what puts the gate in front of the work");
+                Assert.That(response.Headers.RetryAfter?.Delta,
+                            Is.GreaterThan(TimeSpan.Zero),
+                            "and it says when it is worth asking again");
 
-            });
+                if (took < fastestRefusal)
+                    fastestRefusal = took;
+
+            }
+
+            Assert.That(fastestRefusal,
+                        Is.LessThan(fastestVerification / 2),
+                        "a refusal costs less than a verification does, which is what puts the gate in front of the work");
 
             // The right password does not buy its way past the ration either:
             // what is rationed is the asking, and at the moment of asking nobody
