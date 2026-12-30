@@ -1,4 +1,4 @@
-import { api, type Stanza } from '../api/client';
+import { api, type Stanza, type StanzaTrace } from '../api/client';
 import { store, type StoreEvent } from '../chat/store';
 import { html, must, render } from '../html';
 import type { Page } from '../router';
@@ -9,12 +9,18 @@ import { errorMessage } from '../ui';
 // behind --verbose; this is the same trace, where somebody running the web app
 // can read it.
 //
-// Off until switched on. Not out of thrift - keeping five hundred stanzas
-// costs nothing - but because a trace is every word of every conversation, the
-// whole roster and who is online, and that belongs on a page only while
-// somebody is looking for something. The server empties the SASL exchange out
+// The last ones are always there, because somebody comes here when something
+// was odd, and by then it is too late to switch anything on. Recording keeps
+// more of them and shows them live. The server empties the SASL exchange out
 // before it keeps anything, so no credential reaches this page even when the
 // connection negotiated PLAIN.
+
+/**
+ * How many are drawn at once, the newest. The list is drawn anew for every
+ * stanza that passes, and a recording holds ten times as many; the filter looks
+ * through all of them.
+ */
+const DRAWN = 500;
 
 /** The filter box matches on this, so the needle is lower-cased once. */
 function matches(stanza: Stanza, needle: string): boolean {
@@ -44,6 +50,10 @@ export const debugPage: Page = {
 
     async render({ root }) {
 
+        // Whoever opens this page first has no event stream yet, and a recording
+        // would show nothing.
+        store.start();
+
         render(root, html`
             <section class="debug">
 
@@ -51,7 +61,8 @@ export const debugPage: Page = {
                     <h1><i class="fa-solid fa-code"></i> XML debug</h1>
                     <div class="debug-actions">
                         <input id="filter" type="search" placeholder="Filter, e.g. iq or omemo" aria-label="Filter the stanzas" />
-                        <button type="button" class="btn small" id="clear" title="Throw away what is shown and keep recording">Clear</button>
+                        <button type="button" class="btn small" id="refresh" title="Show what has passed since">Refresh</button>
+                        <button type="button" class="btn small" id="clear" title="Throw away what is kept, before trying something again">Clear</button>
                         <button type="button" class="btn small primary" id="toggle">…</button>
                     </div>
                 </header>
@@ -66,29 +77,38 @@ export const debugPage: Page = {
         const intro     = must<HTMLElement>(root, '#intro');
         const list      = must<HTMLElement>(root, '#stanzas');
         const toggle    = must<HTMLButtonElement>(root, '#toggle');
+        const refresh   = must<HTMLButtonElement>(root, '#refresh');
         const clear     = must<HTMLButtonElement>(root, '#clear');
         const filter    = must<HTMLInputElement>(root, '#filter');
 
-        let recording  = false;
-        let capacity   = 0;
+        let recording          = false;
+        let capacity           = 0;
+        let recordingCapacity  = 0;
 
         function draw(): void {
 
             const needle  = filter.value.trim().toLowerCase();
-            const shown   = store.stanzas.filter(stanza => matches(stanza, needle));
+            const kept    = store.stanzas.items;
+            const found   = kept.filter(stanza => matches(stanza, needle));
+            const shown   = found.slice(-DRAWN);
 
             toggle.textContent  = recording ? 'Stop recording' : 'Start recording';
             toggle.className    = recording ? 'btn small danger' : 'btn small primary';
-            clear.disabled      = !recording;
+            toggle.title        = recording
+                                      ? 'Go back to keeping the last few'
+                                      : `Keep up to ${recordingCapacity} stanzas and show them live`;
 
-            intro.textContent = recording
-                ? `Recording. The last ${capacity} stanzas are kept; the SASL exchange is emptied out before anything is stored. `
-                  + `${shown.length} of ${store.stanzas.length} shown.`
-                : 'Not recording. Switching it on shows every stanza this connection sends and receives — '
-                  + 'every message body and the whole roster among them. Switching it off throws away what was kept.';
+            // While recording they come by themselves.
+            refresh.hidden      = recording;
+
+            intro.textContent = (recording
+                ? `Recording: up to ${capacity} stanzas are kept and shown as they pass. `
+                : `The last ${capacity} stanzas are always kept. Start recording to keep up to ${recordingCapacity} and to see them live. `)
+                + 'In memory only, and with the SASL exchange emptied out. '
+                + `${shown.length} of ${kept.length} shown.`;
 
             if (shown.length === 0) {
-                render(list, html`<p class="muted small">${recording ? 'Nothing yet.' : ''}</p>`);
+                render(list, html`<p class="muted small">${kept.length === 0 ? 'Nothing yet.' : 'Nothing matches the filter.'}</p>`);
                 return;
             }
 
@@ -113,29 +133,31 @@ export const debugPage: Page = {
 
         }
 
-        function apply(trace: { enabled: boolean; capacity: number; stanzas: Stanza[] }): void {
-            recording      = trace.enabled;
-            capacity       = trace.capacity;
-            store.stanzas  = trace.stanzas;
-            draw();
+        async function load(trace: Promise<StanzaTrace>): Promise<void> {
+            try {
+
+                const answer = await trace;
+
+                recording          = answer.enabled;
+                capacity           = answer.capacity;
+                recordingCapacity  = answer.recordingCapacity;
+
+                store.stanzas.replace(answer);
+                draw();
+
+            }
+            catch (error) {
+                intro.textContent = errorMessage(error);
+            }
         }
 
-        try {
-            apply(await api.debug.stanzas());
-        }
-        catch (error) {
-            intro.textContent = errorMessage(error);
-        }
+        // The newest is what somebody comes for, and it is at the bottom.
+        await load(api.debug.stanzas());
+        list.scrollTop = list.scrollHeight;
 
-        toggle.addEventListener('click', () => void (async () => {
-            try   { apply(await api.debug.record(!recording)); }
-            catch (error) { intro.textContent = errorMessage(error); }
-        })());
-
-        clear.addEventListener('click', () => void (async () => {
-            try   { apply(await api.debug.clear()); }
-            catch (error) { intro.textContent = errorMessage(error); }
-        })());
+        toggle. addEventListener('click', () => void load(api.debug.record(!recording)));
+        refresh.addEventListener('click', () => void load(api.debug.stanzas()));
+        clear.  addEventListener('click', () => void load(api.debug.clear()));
 
         filter.addEventListener('input', draw);
 

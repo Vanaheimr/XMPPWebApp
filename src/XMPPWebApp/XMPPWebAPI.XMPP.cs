@@ -1290,15 +1290,21 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// <remarks>
         /// <b>This is on the receive loop</b>, so it does what the other
         /// handlers do and nothing more: the trace takes a lock for the length
-        /// of an enqueue and answers null when it is switched off, and
-        /// publishing is the same fire-and-forget as everywhere else. When
-        /// nobody has switched the trace on - which is almost always - this
-        /// costs one volatile read per stanza.
+        /// of an enqueue, and publishing is the same fire-and-forget as
+        /// everywhere else.
+        ///
+        /// <b>Kept always, published only while recording.</b> The event stream
+        /// caches its last two hundred events for a browser that comes back
+        /// after a hiccup, and a keepalive or a presence is not what it missed:
+        /// with every stanza in there the messages would be gone from it within
+        /// minutes.
         /// </remarks>
         private void HandleRawXml(String Raw)
         {
 
-            if (Trace.Record(Raw) is TracedStanza stanza)
+            var stanza = Trace.Record(Raw);
+
+            if (Trace.Recording)
                 Publish("stanza", Chats.Sequence, new JObject(new JProperty("stanza", stanza.ToJSON())));
 
         }

@@ -30,8 +30,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
     /// </summary>
     /// <remarks>
     /// <b>The redaction is the part that matters.</b> A stanza trace on a web
-    /// page is every word of every conversation, which is what somebody
-    /// switching it on is asking for. The SASL exchange is not: with SCRAM it
+    /// page is every word of every conversation, which whoever is signed in
+    /// reads on the chat page anyway. The SASL exchange is not: with SCRAM it
     /// is a proof, with PLAIN - which --insecure permits - it is the password
     /// itself, base64 and nothing else. A debug view that put that on a page
     /// would be a worse hole than anything it helps to find.
@@ -208,49 +208,110 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         #endregion
 
 
-        #region SwitchedOff_NothingIsKept()
+        #region NobodyAskedForIt_AndTheLastOnesAreThere()
 
+        /// <summary>
+        /// Somebody looks when something was odd, and by then it is too late to
+        /// switch anything on.
+        /// </summary>
         [Test]
-        public void SwitchedOff_NothingIsKept()
+        public void NobodyAskedForIt_AndTheLastOnesAreThere()
         {
 
-            var trace = new StanzaTrace();
+            var trace = new StanzaTrace(Capacity: 3, RecordingCapacity: 5);
+
+            for (var i = 1; i <= 10; i++)
+                trace.Record($"<<< <message id='m{i}'/>");
 
             Assert.Multiple(() =>
             {
-                Assert.That(trace.Enabled,                            Is.False, "a trace records only once somebody asks");
-                Assert.That(trace.Record("<<< <message/>"),           Is.Null);
-                Assert.That(trace.Snapshot(),                         Is.Empty);
+                Assert.That(trace.Recording,                              Is.False);
+                Assert.That(trace.Snapshot().Select(stanza => stanza.XML),
+                            Is.EqualTo(new[] { "<message id='m8'/>", "<message id='m9'/>", "<message id='m10'/>" }));
             });
 
         }
 
         #endregion
 
-        #region SwitchingItOff_ThrowsAwayWhatWasKept()
+        #region ARecording_KeepsWhatWasThereAndMoreOfWhatComes()
 
         /// <summary>
-        /// Off means gone, not paused.
+        /// What led up to somebody pressing the button is most of what they
+        /// want to see.
         /// </summary>
-        /// <remarks>
-        /// A trace that is "off" and still holds the last conversation is the
-        /// opposite of what switching it off is for - and whoever switched it
-        /// off is the one person entitled to assume it is no longer there.
-        /// </remarks>
         [Test]
-        public void SwitchingItOff_ThrowsAwayWhatWasKept()
+        public void ARecording_KeepsWhatWasThereAndMoreOfWhatComes()
         {
 
-            var trace = new StanzaTrace { Enabled = true };
+            var trace = new StanzaTrace(Capacity: 3, RecordingCapacity: 5);
 
-            trace.Record("<<< <message><body>Shall we meet at eight?</body></message>");
+            for (var i = 1; i <= 3; i++)
+                trace.Record($"<<< <message id='m{i}'/>");
 
-            Assert.That(trace.Snapshot(), Has.Count.EqualTo(1));
+            trace.Recording = true;
 
-            trace.Enabled = false;
+            for (var i = 4; i <= 6; i++)
+                trace.Record($"<<< <message id='m{i}'/>");
 
-            Assert.That(trace.Snapshot(), Is.Empty,
-                        "what was recorded is still lying there after switching off");
+            Assert.That(trace.Snapshot().Select(stanza => stanza.Sequence), Is.EqualTo(new Int64[] { 2, 3, 4, 5, 6 }));
+            Assert.That(trace.Capacity,                                     Is.EqualTo(5));
+
+            trace.Recording = false;
+
+            Assert.That(trace.Snapshot().Select(stanza => stanza.Sequence), Is.EqualTo(new Int64[] { 4, 5, 6 }),
+                        "back to what is kept anyway, and not to nothing");
+            Assert.That(trace.Capacity,                                     Is.EqualTo(3));
+
+        }
+
+        #endregion
+
+        #region LargeStanzas_AreCountedByTheirSize()
+
+        /// <summary>
+        /// How large a stanza is is decided by whoever sends it, up to four
+        /// megabytes: five hundred of those are not a small buffer.
+        /// </summary>
+        [Test]
+        public void LargeStanzas_AreCountedByTheirSize()
+        {
+
+            // Room for four of a hundred characters.
+            var trace = new StanzaTrace(Capacity: 100, RecordingCapacity: 100, MaxBytes: 800, RecordingMaxBytes: 1600);
+            var large = "<<< " + new String('x', 100);
+
+            for (var i = 0; i < 50; i++)
+                trace.Record(large);
+
+            Assert.That(trace.Snapshot(), Has.Count.EqualTo(4));
+
+            trace.Recording = true;
+
+            for (var i = 0; i < 50; i++)
+                trace.Record(large);
+
+            Assert.That(trace.Snapshot(), Has.Count.EqualTo(8), "a recording may take more");
+
+            trace.Recording = false;
+
+            Assert.That(trace.Snapshot(), Has.Count.EqualTo(4), "and gives it back");
+
+            var huge = trace.Record("<<< " + new String('y', 5000));
+
+            Assert.That(trace.Snapshot(), Is.EqualTo(new[] { huge }),
+                        "one that is too large alone is what somebody would be looking for");
+
+            trace.Record(large);
+
+            Assert.That(trace.Snapshot(), Has.Count.EqualTo(1), "and it goes with the next one");
+
+            trace.Clear();
+
+            for (var i = 0; i < 50; i++)
+                trace.Record(large);
+
+            Assert.That(trace.Snapshot(), Has.Count.EqualTo(4), "clearing gives the room back as well");
 
         }
 
@@ -262,7 +323,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         public void TheDirection_ComesOffThePrefix()
         {
 
-            var trace = new StanzaTrace { Enabled = true };
+            var trace     = new StanzaTrace();
 
             var sent      = trace.Record(">>> <message id='m1'/>");
             var received  = trace.Record("<<< <message id='m2'/>");
@@ -270,10 +331,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             Assert.Multiple(() =>
             {
 
-                Assert.That(sent!.Outgoing,      Is.True);
+                Assert.That(sent.Outgoing,       Is.True);
                 Assert.That(sent.XML,            Is.EqualTo("<message id='m1'/>"), "the prefix is not part of the stanza");
 
-                Assert.That(received!.Outgoing,  Is.False);
+                Assert.That(received.Outgoing,   Is.False);
                 Assert.That(received.XML,        Is.EqualTo("<message id='m2'/>"));
 
                 Assert.That(received.Sequence,   Is.GreaterThan(sent.Sequence));
@@ -299,7 +360,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         public void ItKeepsOnlyItsCapacity()
         {
 
-            var trace = new StanzaTrace(Capacity: 3) { Enabled = true };
+            var trace = new StanzaTrace(Capacity: 1, RecordingCapacity: 3) { Recording = true };
 
             for (var i = 1; i <= 10; i++)
                 trace.Record($"<<< <message id='m{i}'/>");

@@ -1,6 +1,7 @@
 import { api, type Chat, type ChatState, type Connection, type ContactAction, type Message,
          type Room, type RoomMessage, type Stanza } from '../api/client';
 import { formatBytes } from '../ui';
+import { StanzaList } from './stanzas';
 
 // The browser's copy of the conversations, fed by two things: snapshots from
 // the JSON API and the Server-Sent Events stream. Both carry sequence numbers
@@ -41,9 +42,6 @@ type Recent =
 
 const RECENT_LIMIT = 500;
 
-/** As many as the server keeps - see StanzaTrace.DefaultCapacity. */
-const STANZA_LIMIT = 500;
-
 
 export class ChatStore {
 
@@ -63,8 +61,8 @@ export class ChatStore {
     readonly rooms         = new Map<string, Room>();
     readonly roomMessages  = new Map<string, RoomMessage[]>();
 
-    /** XML debug: the stanzas this page has seen, oldest first. */
-    stanzas: Stanza[] = [];
+    /** XML debug: what the debug page loaded, and what has passed since. */
+    readonly stanzas = new StanzaList();
 
     /** Per chat: whether the archive holds anything older than what is loaded. */
     private readonly more = new Map<string, boolean>();
@@ -180,6 +178,8 @@ export class ChatStore {
 
         this.rooms.clear();
         this.roomMessages.clear();
+
+        this.stanzas.clear();
 
     }
 
@@ -644,20 +644,14 @@ export class ChatStore {
     }
 
     /**
-     * XML debug: one frame off the wire.
+     * XML debug: one frame off the wire, sent while the server is recording.
      *
-     * Kept here because there is one event stream and the store owns it, and
-     * bounded here because the server bounds its own copy — a page left open
-     * on a live connection would otherwise collect a keepalive every half
-     * minute until the tab runs out of memory.
-     *
-     * The list is replaced rather than pushed into, so that a render can hold
-     * on to the array it was given without it changing underneath.
+     * Kept here because there is one event stream and the store owns it.
      */
     private onStanza(event: StanzaData): void {
 
-        this.stanzas = [...this.stanzas, event.stanza].slice(-STANZA_LIMIT);
-        this.emit({ type: 'stanza' });
+        if (this.stanzas.add(event.stanza))
+            this.emit({ type: 'stanza' });
 
     }
 

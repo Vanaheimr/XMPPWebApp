@@ -474,6 +474,61 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
         #endregion
 
+        #region TheLastStanzas_AreThereWithoutAskingForThem()
+
+        /// <summary>
+        /// The route of the debug page: the last stanzas at any time, more of
+        /// them while recording, and none of it without a session.
+        /// </summary>
+        [Test]
+        public async Task TheLastStanzas_AreThereWithoutAskingForThem()
+        {
+
+            using var browser = Browser();
+
+            Assert.That((await browser.GetAsync("api/v1/debug/stanzas")).StatusCode,
+                        Is.EqualTo(HttpStatusCode.Unauthorized),
+                        "every word of every conversation, so: not without a session");
+
+            await SignIn(browser);
+
+            api!.Trace.Record("<<< <message id='before'/>");
+
+            static async Task<JObject> JSONOf(HttpResponseMessage Response)
+                => JObject.Parse(await Response.Content.ReadAsStringAsync());
+
+            static IEnumerable<String?> XMLOf(JObject JSON)
+                => JSON["stanzas"]!.Select(stanza => stanza.Value<String>("xml"));
+
+            var idle       = await JSONOf(await browser.GetAsync("api/v1/debug/stanzas"));
+            var recording  = await JSONOf(await PostJSON(browser, "api/v1/debug/stanzas", new JObject(new JProperty("enabled", true))));
+            var stopped    = await JSONOf(await PostJSON(browser, "api/v1/debug/stanzas", new JObject(new JProperty("enabled", false))));
+            var cleared    = await JSONOf(await PostJSON(browser, "api/v1/debug/stanzas", new JObject(new JProperty("clear",   true))));
+
+            var before     = new[] { "<message id='before'/>" };
+
+            Assert.Multiple(() =>
+            {
+
+                Assert.That(idle.Value<Boolean>("enabled"),            Is.False);
+                Assert.That(XMLOf(idle),                               Is.EqualTo(before), "nobody had to ask for it beforehand");
+
+                Assert.That(recording.Value<Boolean>("enabled"),       Is.True);
+                Assert.That(XMLOf(recording),                          Is.EqualTo(before), "a recording begins with what led up to it");
+                Assert.That(recording.Value<Int32>("capacity"),        Is.EqualTo(idle.Value<Int32>("recordingCapacity")));
+                Assert.That(recording.Value<Int32>("capacity"),        Is.GreaterThan(idle.Value<Int32>("capacity")));
+
+                Assert.That(stopped.Value<Boolean>("enabled"),         Is.False);
+                Assert.That(XMLOf(stopped),                            Is.EqualTo(before), "and stopping it does not empty it");
+
+                Assert.That(XMLOf(cleared),                            Is.Empty);
+
+            });
+
+        }
+
+        #endregion
+
         #region TheStoredPassword_DoesNotFollowAChangedEndpoint()
 
         /// <summary>

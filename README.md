@@ -246,14 +246,16 @@ that talks to it.
   search that found nothing older than the last restart would be worse than no
   search — and it changes nothing, the unread count included: searching a
   conversation is not reading it.
-- **XML debug.** The stanza trace the console has behind `--verbose`, on a page
-  at `/debug`: every frame this connection sends and receives, live, with a
-  filter. **Off until switched on** — not out of thrift but because a trace is
-  every word of every conversation, the whole roster and who is online; and
-  switching it off throws away what was kept. The SASL exchange is emptied out
-  before anything is stored, so no credential reaches the page even on a
-  connection that negotiated PLAIN. The mechanism names survive, because
-  “why did it choose PLAIN” is what somebody opens this for.
+- **XML debug.** What went over the wire, on a page at `/debug` with a filter.
+  **The last 500 stanzas are always there**, in memory only, because somebody
+  looks when something was odd, and by then it is too late to switch anything
+  on. *Start recording* keeps up to 5000, what is there already included, and
+  shows them live; stopping goes back to the last 500. Both have a limit in
+  memory as well, 8 MB and 32 MB, since one stanza may be 4 MB large. The SASL
+  exchange is emptied out before anything is stored, so no credential reaches
+  the page even on a connection that negotiated PLAIN. The mechanism names
+  survive, because “why did it choose PLAIN” is what somebody opens this for.
+  What is to be kept longer than that is `--verbose` and a file.
 
 Not implemented: MIX (XEP-0369), Jingle, blocking (XEP-0191), in-band
 registration of an account, and sending a private word inside a room — this app
@@ -456,6 +458,8 @@ POST /chats/{jid}/files?name=<name>                     send the body as a file
 POST /chats/{jid}/read                                  mark as read
 POST /chats/{jid}/state     {"state"}                   composing, paused, active, inactive, gone
 POST /chats/{jid}/contact   {"action"}                  add, accept, deny, remove
+GET  /debug/stanzas                                     the last stanzas on the wire
+POST /debug/stanzas         {"enabled","clear"}         keep more of them and show them live; throw them away
 GET  /events                                            the Server-Sent Events stream
 ```
 
@@ -864,6 +868,7 @@ src/Frontend/                    npm project (webpack, TypeScript, SCSS)
     src/pages/login.ts           the sign-in page
     src/pages/debug.ts           the XML debug view
     src/chat/store.ts            the browser's copy of the chats, fed by the stream
+    src/chat/stanzas.ts          the XML debug trace as the page has it
     src/chat/links.ts            which body is a picture, which is a link, and the archived file
     src/api/client.ts            the JSON API
     src/passkeys.ts              the WebAuthn ceremonies: register, sign in, confirm

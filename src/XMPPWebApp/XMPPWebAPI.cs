@@ -209,7 +209,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         public PlaintextChats?           NoOmemoChats   { get; }
 
         /// <summary>
-        /// What went over the wire, while somebody is looking.
+        /// What went over the wire last, for when something was odd.
         /// </summary>
         public StanzaTrace               Trace          { get; } = new ();
 
@@ -2882,8 +2882,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         #region (private) GetStanzas     (Request) / SetStanzas(Request)
 
         /// <summary>
-        /// GET /api/v1/debug/stanzas: what went over the wire, and whether
-        /// anything is being recorded at all.
+        /// GET /api/v1/debug/stanzas: what went over the wire last, and
+        /// whether more than that is being recorded.
         /// </summary>
         /// <remarks>
         /// Behind the session like everything else here, and that is the whole
@@ -2910,15 +2910,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
         /// <summary>
         /// POST /api/v1/debug/stanzas with {"enabled"} and optionally
-        /// {"clear"}: switches the recording on or off, and throws away what
-        /// was recorded.
+        /// {"clear"}: switches the longer recording on or off, and throws away
+        /// what is kept.
         /// </summary>
         /// <remarks>
-        /// Switching off clears by itself - a trace that is "off" and still
-        /// holds the last conversation is the opposite of what switching it off
-        /// is for. <c>clear</c> is for emptying it while it keeps running,
-        /// which is what somebody does right before reproducing the thing they
-        /// are chasing.
+        /// Switching off goes back to the last few and does not clear: they are
+        /// there at any time, recording or not. <c>clear</c> is what somebody
+        /// does right before reproducing the thing they are chasing.
         /// </remarks>
         private Task<HTTPResponse> SetStanzas(HTTPRequest Request)
         {
@@ -2933,12 +2931,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 return Task.FromResult(errorResponse);
 
             if (json.Value<Boolean?>("enabled") is Boolean enabled)
-                Trace.Enabled = enabled;
+            {
+                Trace.Recording = enabled;
+                logger.LogInformation("The stanza trace keeps the last {Capacity} stanzas now", Trace.Capacity);
+            }
 
             if (json.Value<Boolean?>("clear") == true)
                 Trace.Clear();
-
-            logger.LogInformation("The stanza trace is now {State}", Trace.Enabled ? "on" : "off");
 
             return Task.FromResult(
                        JSONResponse(
@@ -2956,10 +2955,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             var kept = Trace.Snapshot();
 
             return new JObject(
-                       new JProperty("enabled",   Trace.Enabled),
-                       new JProperty("capacity",  Trace.Capacity),
-                       new JProperty("seq",       Trace.Sequence),
-                       new JProperty("stanzas",   new JArray(kept.Select(stanza => stanza.ToJSON())))
+                       new JProperty("enabled",            Trace.Recording),
+                       new JProperty("capacity",           Trace.Capacity),
+                       new JProperty("recordingCapacity",  Trace.RecordingCapacity),
+                       new JProperty("seq",                kept.Count > 0 ? kept[^1].Sequence : Trace.Sequence),
+                       new JProperty("stanzas",            new JArray(kept.Select(stanza => stanza.ToJSON())))
                    );
 
         }
