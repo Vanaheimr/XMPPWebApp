@@ -97,6 +97,116 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         #endregion
 
 
+        #region PicturesOfOneNameInOneSecond_AreAllKept()
+
+        /// <summary>
+        /// A phone calls every picture of one go the same, and they arrive
+        /// within the same second.
+        /// </summary>
+        /// <remarks>
+        /// The later ones were written over the first: three messages with
+        /// three sizes, and one picture. They are stored side by side here, as
+        /// the archive does it, because a look at the directory beforehand
+        /// would pass one after the other and fail together.
+        /// </remarks>
+        [Test]
+        public async Task PicturesOfOneNameInOneSecond_AreAllKept()
+        {
+
+            using var store = new MediaStore(root);
+
+            var arrived   = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+            var pictures  = Enumerable.Range(1, 12).
+                                       Select(number => Enumerable.Repeat((Byte) number, 1000 * number).ToArray()).
+                                       ToArray();
+
+            var stored    = await Task.WhenAll(
+                                pictures.Select((picture, index) => Task.Run(() =>
+                                    store.StoreAsync(Me,
+                                                     Alice,
+                                                     new Uri($"https://upload.example.org/{index}/image.jpg"),
+                                                     "image/jpeg",
+                                                     picture,
+                                                     arrived)
+                                ))
+                            );
+
+            var directory = ChatArchivePaths.MediaDirectory(root, Me.ToString(), Alice.ToString());
+
+            Assert.Multiple(() =>
+            {
+
+                Assert.That(stored.Select(media => media.Name),
+                            Is.Unique,
+                            "every message names a file of its own");
+
+                Assert.That(stored.Select(media => media.Name),
+                            Does.Contain("20261230T120000Z_image.jpg").And.Contain("20261230T120000Z_2_image.jpg"),
+                            "and only what needs a number has one");
+
+                for (var i = 0; i < pictures.Length; i++)
+                {
+
+                    Assert.That(File.ReadAllBytes(Path.Combine(directory, stored[i].Name)),
+                                Is.EqualTo(pictures[i]),
+                                $"picture {i + 1}");
+
+                    Assert.That(stored[i].Source,
+                                Is.EqualTo($"https://upload.example.org/{i}/image.jpg"));
+
+                    Assert.That(MediaStore.ContentTypeForName(stored[i].Name),
+                                Is.EqualTo("image/jpeg"),
+                                "a number does not change what the file is served as");
+
+                }
+
+            });
+
+        }
+
+        #endregion
+
+        #region APictureWithALongName_CanBeAskedFor()
+
+        /// <summary>
+        /// What is stored has to be served, too: a name longer than
+        /// <see cref="ChatArchivePaths.IsSafeName"/> accepts is answered with
+        /// 404, and the file lies there for nothing.
+        /// </summary>
+        [TestCase("jpg")]
+        [TestCase("jpeg")]
+        public async Task APictureWithALongName_CanBeAskedFor(String Extension)
+        {
+
+            using var store = new MediaStore(root);
+
+            for (var length = 90; length <= 130; length++)
+            {
+
+                var address = new Uri($"https://upload.example.org/x/{new String('a', length)}.{Extension}");
+
+                for (var number = 1; number <= 2; number++)
+                {
+
+                    var stored = await store.StoreAsync(Me, Alice, address, "image/jpeg", [1, 2, 3],
+                                                        new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero));
+
+                    Assert.That(ChatArchivePaths.IsSafeName(stored.Name),
+                                Is.True,
+                                $"{length} characters, file {number}: {stored.Name}");
+
+                    Assert.That(MediaStore.ContentTypeForName(stored.Name),
+                                Is.EqualTo("image/jpeg"),
+                                $"{length} characters, file {number}: {stored.Name}");
+
+                }
+
+            }
+
+        }
+
+        #endregion
+
         #region AFullStore_FetchesNothingFurther()
 
         [Test]

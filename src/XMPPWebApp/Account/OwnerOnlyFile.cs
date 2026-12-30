@@ -211,6 +211,68 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Account
 
         #endregion
 
+        #region TryWriteNewBytesAsync(Path, Content, CancellationToken)
+
+        /// <summary>
+        /// Writes a file that only its owner may read (0600 on Unix), unless
+        /// there is one of that name already.
+        /// </summary>
+        /// <remarks>
+        /// The file system decides who was first, and not a look at the
+        /// directory beforehand: of two downloads that finish together both
+        /// would find the name free.
+        /// </remarks>
+        /// <returns>False when the name is taken; that file is left as it is.</returns>
+        public static async Task<Boolean> TryWriteNewBytesAsync(String             Path,
+                                                                Byte[]             Content,
+                                                                CancellationToken  CancellationToken = default)
+        {
+
+            var options = new FileStreamOptions {
+                              Mode    = FileMode.CreateNew,
+                              Access  = FileAccess.Write
+                          };
+
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+            FileStream stream;
+
+            try
+            {
+                stream = File.Open(Path, options);
+            }
+            catch (IOException) when (File.Exists(Path))
+            {
+                return false;
+            }
+
+            try
+            {
+                await using (stream)
+                    await stream.WriteAsync(Content, CancellationToken);
+            }
+            catch (Exception)
+            {
+
+                // Half a file under a good name would keep that name for ever.
+                try
+                {
+                    File.Delete(Path);
+                }
+                catch (Exception)
+                { }
+
+                throw;
+
+            }
+
+            return true;
+
+        }
+
+        #endregion
+
     }
 
 }

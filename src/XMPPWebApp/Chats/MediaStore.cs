@@ -107,6 +107,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         public static readonly TimeSpan  Timeout       = TimeSpan.FromMinutes(2);
 
         /// <summary>
+        /// How many files of the same name may arrive within one second. Every
+        /// one of them costs a try per file before it, and how many there are
+        /// is decided by whoever sends them.
+        /// </summary>
+        public const           UInt32    MaxFilesOfOneName  = 1000;
+
+        /// <summary>
         /// How often a redirect is followed. Every hop is checked like the
         /// first address.
         /// </summary>
@@ -397,36 +404,15 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                     }
                 }
 
-                var directory = ChatArchivePaths.MediaDirectory(Root, Account.ToString(), Peer.ToString());
-
-                OwnerOnlyFile.CreateDirectory(directory);
-
-                // The name the URL suggests is kept where it already says what
-                // the file is, and is given the extension of what the file is
-                // where it does not. A name and a content type that disagree
-                // are how a stored picture becomes a served document.
-                var suggested = ChatArchivePaths.SafeName(SuggestedNameOf(address) ?? "file");
-
-                var name      = ChatArchivePaths.MediaFileName(
-                                    ReceivedAt,
-                                    suggested,
-                                    ContentTypeForName(suggested) == contentType
-                                        ? null
-                                        : AllowedTypes[contentType!]
-                                );
-
-                await OwnerOnlyFile.WriteAllBytesAsync(Path.Combine(directory, name), content!, CancellationToken);
-
-                Remember(Account, content!.LongLength);
-
-                return (new MediaRef(
-                            name,
-                            contentType!,
-                            content!.LongLength,
-                            // The aesgcm URL carries the key in its fragment,
-                            // so what is written down is the address alone.
-                            isEncrypted ? address.AbsoluteUri : URL.AbsoluteUri
-                        ),
+                // The aesgcm URL carries the key in its fragment, so what is
+                // written down is the address alone.
+                return (await StoreAsync(Account,
+                                         Peer,
+                                         address,
+                                         contentType!,
+                                         content!,
+                                         ReceivedAt,
+                                         CancellationToken),
                         null);
 
             }
@@ -443,6 +429,64 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
 
         #endregion
 
+
+        #region (internal) StoreAsync(Account, Peer, Address, ContentType, Content, ReceivedAt, CancellationToken = default)
+
+        /// <summary>
+        /// Puts a file that has been fetched beside the conversation it belongs
+        /// to, under a name no other file has.
+        /// </summary>
+        /// <remarks>
+        /// <b>A stored file is never written over.</b> It used to be, when two
+        /// of the same name arrived within one second - and that is what a
+        /// phone does with three pictures sent in one go. Two of them were lost,
+        /// and as a browser may keep a stored file for ever, all three messages
+        /// showed the first one.
+        /// </remarks>
+        internal async Task<MediaRef> StoreAsync(JID                Account,
+                                                 JID                Peer,
+                                                 Uri                Address,
+                                                 String             ContentType,
+                                                 Byte[]             Content,
+                                                 DateTimeOffset     ReceivedAt,
+                                                 CancellationToken  CancellationToken = default)
+        {
+
+            var directory  = ChatArchivePaths.MediaDirectory(Root, Account.ToString(), Peer.ToString());
+
+            OwnerOnlyFile.CreateDirectory(directory);
+
+            // The name the URL suggests is kept where it already says what
+            // the file is, and is given the extension of what the file is
+            // where it does not. A name and a content type that disagree
+            // are how a stored picture becomes a served document.
+            var suggested  = ChatArchivePaths.SafeName(SuggestedNameOf(Address) ?? "file");
+            var extension  = ContentTypeForName(suggested) == ContentType
+                                 ? null
+                                 : AllowedTypes[ContentType];
+
+            for (var number = 1U; number <= MaxFilesOfOneName; number++)
+            {
+
+                var name = ChatArchivePaths.MediaFileName(ReceivedAt, suggested, extension, number);
+
+                if (!await OwnerOnlyFile.TryWriteNewBytesAsync(Path.Combine(directory, name), Content, CancellationToken))
+                    continue;
+
+                Remember(Account, Content.LongLength);
+
+                return new MediaRef(name,
+                                    ContentType,
+                                    Content.LongLength,
+                                    Address.AbsoluteUri);
+
+            }
+
+            throw new IOException($"{MaxFilesOfOneName} files of the name '{suggested}' arrived within one second");
+
+        }
+
+        #endregion
 
         #region (private) DownloadAsync(Address, CancellationToken)
 

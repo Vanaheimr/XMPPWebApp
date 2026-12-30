@@ -210,6 +210,28 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
         #endregion
 
+        #region ANewFile_DoesNotReplaceOneThatIsThere()
+
+        [Test]
+        public async Task ANewFile_DoesNotReplaceOneThatIsThere()
+        {
+
+            var path    = Path.Combine(root, "20260914T120000Z_photo.jpg");
+
+            var first   = await OwnerOnlyFile.TryWriteNewBytesAsync(path, [1, 2, 3]);
+            var second  = await OwnerOnlyFile.TryWriteNewBytesAsync(path, [4, 5]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(first,                    Is.True);
+                Assert.That(second,                   Is.False, "the name is taken");
+                Assert.That(File.ReadAllBytes(path),  Is.EqualTo(new Byte[] { 1, 2, 3 }));
+            });
+
+        }
+
+        #endregion
+
         #region OnUnix_WrittenBytes_AreOwnerOnly()
 
         [Test]
@@ -230,12 +252,19 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             await OwnerOnlyFile.WriteAllBytesAsync(path, [1, 2, 3]);
 
-            var mode = File.GetUnixFileMode(path);
+            var mode    = File.GetUnixFileMode(path);
+
+            var other   = Path.Combine(root, "20260914T120000Z_2_photo.jpg");
+
+            await OwnerOnlyFile.TryWriteNewBytesAsync(other, [4, 5]);
+
+            var otherMode = File.GetUnixFileMode(other);
 
             Assert.Multiple(() =>
             {
                 Assert.That(mode,                     Is.EqualTo(OwnerOnlyFileMode), "0600");
                 Assert.That(File.ReadAllBytes(path),  Is.EqualTo(new Byte[] { 1, 2, 3 }));
+                Assert.That(otherMode,                Is.EqualTo(OwnerOnlyFileMode), "and 0600 for one that must be new");
             });
 
         }

@@ -388,6 +388,7 @@ chats/
       alice@example.org_2026-10.jsonl
       media/
         20260913T071848Z_photo.jpg            what arrived, when it arrived
+        20260913T071848Z_2_photo.jpg          another one of that name, in the same second
 ```
 
 A line is the message as the browser got it — the same JSON, one object per

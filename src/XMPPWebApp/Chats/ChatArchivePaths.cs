@@ -316,7 +316,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
 
         #endregion
 
-        #region MediaFileName        (ReceivedAt, SuggestedName, Extension = null)
+        #region MediaFileName        (ReceivedAt, SuggestedName, Extension = null, Number = 1)
 
         /// <summary>
         /// The name a stored file gets: when it arrived, then what it was
@@ -332,11 +332,16 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         /// The rest comes from the URL and is therefore a stranger's text: it
         /// goes through <see cref="SafeName"/> like a JID does.
         ///
-        /// The name is not made unique beyond the second. Two files arriving
-        /// within the same second under the same name are the price; the
-        /// alternative is a counter in the name, which makes every name a
-        /// little unreadable to catch a case that needs two uploads inside one
-        /// second.
+        /// The name alone is not unique: a phone that sends three pictures in
+        /// one go calls all of them the same, and they arrive within the same
+        /// second. Whoever stores a file therefore counts up until the name is
+        /// free. The number stands behind the time, and only from the second
+        /// file on, so that every other name stays as readable as it was.
+        ///
+        /// The whole is never longer than <see cref="IsSafeName"/> accepts: a
+        /// file under a longer name would be stored and never served. What is
+        /// cut is the end of the suggested name and not the extension, which
+        /// says what the file is served as.
         /// </remarks>
         /// <param name="ReceivedAt">When the file was fetched.</param>
         /// <param name="SuggestedName">What the URL called it, if anything.</param>
@@ -346,9 +351,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         /// stores it passes the extension of what it actually is whenever the
         /// suggested name does not already carry one that says the same.
         /// </param>
+        /// <param name="Number">Which file of this name within this second it is.</param>
         public static String MediaFileName(DateTimeOffset  ReceivedAt,
                                            String?         SuggestedName,
-                                           String?         Extension   = null)
+                                           String?         Extension   = null,
+                                           UInt32          Number      = 1)
         {
 
             var name = SuggestedName is null || SuggestedName.Trim().Length == 0
@@ -358,9 +365,27 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
             if (Extension is { Length: > 1 } extension)
                 name += SafeName(extension.StartsWith('.') ? extension : "." + extension);
 
-            return String.Concat(ReceivedAt.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture),
-                                 "_",
-                                 name);
+            var prefix = String.Concat(ReceivedAt.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture),
+                                       "_",
+                                       Number > 1
+                                           ? Number.ToString(CultureInfo.InvariantCulture) + "_"
+                                           : "");
+
+            var room   = MaxNameLength - prefix.Length;
+
+            if (name.Length > room)
+            {
+
+                var dot     = name.LastIndexOf('.');
+                var ending  = dot >= 0 && name.Length - dot <= 10
+                                  ? name[dot..]
+                                  : "";
+
+                name = name[..(room - ending.Length)] + ending;
+
+            }
+
+            return SafeName(prefix + name);
 
         }
 
