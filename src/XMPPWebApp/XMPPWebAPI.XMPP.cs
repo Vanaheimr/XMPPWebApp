@@ -943,7 +943,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                     Identity:   Omemo.IdentityCheck,
                     RepliesTo:  Message.RepliesTo?.Id,
                     Quote:      Message.Quote,
-                    Corrects:   Message.ReplacesId
+                    Corrects:   Message.ReplacesId,
+                    Declared:   Message.FileUrl
                 );
 
                 return;
@@ -954,16 +955,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             // was noted about them before.
             ForgetNoOmemo(chat);
 
-            // No declaration on this path, and none missing. A file shared
-            // into an encrypted conversation goes out as an aesgcm:// address
-            // (XEP-0454) in a stanza nobody had to encrypt - the address
-            // carries the key - and that address is fetched wherever it
-            // stands, on its own rule. The library reads XEP-0066 off a plain
-            // stanza and off an archived one, not out of an envelope (see
-            // XMPPConnection.DecryptedMessage, which reads what the sender
-            // says about the message from inside it): a client that put the
-            // element there instead would have to be read first, and no
-            // client this program talks to does.
+            // The declaration is the one from inside the envelope, never one
+            // beside it (see XMPPConnection.DecryptedMessage). An aesgcm://
+            // address (XEP-0454) would be fetched without it, on its own rule;
+            // an https:// one whose name says nothing would not.
             Chats.AddIncoming(
                 chat,
                 Message.From.ToString(),
@@ -974,7 +969,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 Corrects:   Message.ReplacesId,
                 Identity:   Omemo.IdentityCheck,
                 RepliesTo:  Message.RepliesTo?.Id,
-                Quote:      Message.Quote
+                Quote:      Message.Quote,
+                Declared:   Message.FileUrl
             );
 
         }

@@ -51,10 +51,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
     /// them it had happened.
     ///
     /// So both directions are checked, and both by looking at what is actually
-    /// on the server: an <c>aesgcm://</c> address and bytes the service cannot
-    /// read in the one case, an ordinary address and the file itself in the
-    /// other. An assertion on the address alone would pass for a client that
-    /// wrote the scheme and forgot the encryption.
+    /// on the server: in the one case bytes the service cannot read and no
+    /// stanza that names their address or their key, in the other an ordinary
+    /// address and the file itself. An assertion on the address alone would
+    /// pass for an app that encrypts the file and then tells every server on the
+    /// way how to open it, which is what this one did.
     /// </remarks>
     [TestFixture]
     public class FileSendEndToEndTests
@@ -79,16 +80,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             Directory.CreateDirectory(root);
 
-            // The upload service switched on before the start, because the
-            // address it hands out has to name the port the bind settles.
-            xmpp = new XMPPServer(useTLS: false) { OfferFileUploads = true };
-            xmpp.Start();
-
-            xmpp.AddAccount("me");
-            xmpp.AddAccount("alice");
-
-            Roster("me",    "alice");
-            Roster("alice", "me");
+            StartXMPP(UseTLS: false);
 
             // A server that gives a request body one second, which is thirty
             // by default and too long to wait for here: what a file needs is
@@ -134,6 +126,22 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
         }
 
+        private void StartXMPP(Boolean UseTLS)
+        {
+
+            // The upload service switched on before the start, because the
+            // address it hands out has to name the port the bind settles.
+            xmpp = new XMPPServer(useTLS: UseTLS) { OfferFileUploads = true };
+            xmpp.Start();
+
+            xmpp.AddAccount("me");
+            xmpp.AddAccount("alice");
+
+            Roster("me",    "alice");
+            Roster("alice", "me");
+
+        }
+
         private void Roster(String LocalPart, String Contact)
         {
 
@@ -163,6 +171,67 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
         private Task<(ChatMessage? Message, String? Refusal)> SendAsync(JID To, Byte[] File, String Name)
             => api!.SendFileToAsync(To, new MemoryStream(File), File.LongLength, Name);
+
+        /// <summary>
+        /// The web app signed in and able to encrypt.
+        /// </summary>
+        /// <remarks>
+        /// The certificate of the test server is one no machine trusts, and the
+        /// account has no setting for that. It is only looked at in the
+        /// handshake, so naming the judge once the client is there is in time:
+        /// an attempt that was quicker is refused and made again.
+        /// </remarks>
+        private async Task SignInWithOmemoAsync()
+        {
+
+            await api!.ApplyAccountAsync(Account("me"), Save: false);
+
+            api.Client!.Connection.ServerCertificateValidator = xmpp!.IsOwnCertificate;
+
+            // Announced and not merely switched on: OMEMO is on three round
+            // trips before this device stands in the account's own list.
+            await Until(() => api.Client?.OmemoAnnounced == true,
+                        "the web app to announce its OMEMO device");
+
+        }
+
+        /// <summary>
+        /// Alice, signed in with a client that does OMEMO.
+        /// </summary>
+        private async Task<XMPPClient> AliceWithOmemoAsync()
+        {
+
+            var alice = new XMPPClient(new XMPPConnection(Alice, "pw", xmpp!.Uri) {
+                                           ServerCertificateValidator = xmpp.IsOwnCertificate
+                                       });
+
+            await alice.ConnectAsync();
+
+            Assert.That(await alice.EnableOmemoAsync(), Is.True, "Alice could not switch OMEMO on.");
+
+            return alice;
+
+        }
+
+        /// <summary>
+        /// Alice's device list, in a dialect this program does not know: asking
+        /// for it ends the way it does with a server that does not answer.
+        /// </summary>
+        private void AliceHasAListNobodyCanRead()
+
+            => xmpp!.GetAccount(Alice.ToString())!
+                    .PublishPepItem(OmemoDeviceList.Node,
+                                    OmemoDeviceList.ItemId,
+                                    "<devices xmlns='urn:xmpp:omemo:1'><device id='4711'/></devices>");
+
+        /// <summary>
+        /// Every message the server has seen, coming or going - without those
+        /// it makes itself, which say whose devices have changed.
+        /// </summary>
+        private String[] MessagesSeen()
+            => [.. xmpp!.Sessions.SelectMany(session => session.Received.Concat(session.Sent)).
+                                  Where     (stanza  => stanza.StartsWith("<message", StringComparison.Ordinal) &&
+                                                    !stanza.Contains  ("type='headline'", StringComparison.Ordinal))];
 
         private const String WebUser      = "admin";
         private const String WebPassword  = "correct-horse-battery-staple";
@@ -495,20 +564,15 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         /// expected the round trip and spent thirty seconds failing a TLS
         /// handshake against a server that speaks none.
         ///
-        /// The encrypted round trip itself is checked where there is TLS to check
-        /// it over - against our own server in Ratatoskr's FileUploadServiceTests,
-        /// and against Prosody and ejabberd in the conformance suite.
+        /// The round trip over TLS is the next test.
         /// </remarks>
         [Test]
         public async Task AFileInAnEncryptedChatIsNotPublishedOverPlainHttp()
         {
 
-            await api!.ApplyAccountAsync(Account("me"), Save: false);
+            await using var alice = await AliceWithOmemoAsync();
 
-            // Announced and not merely switched on: OMEMO is on three round
-            // trips before this device stands in the account's own list.
-            await Until(() => api.Client?.OmemoAnnounced == true,
-                        "the web app to announce its OMEMO device");
+            await SignInWithOmemoAsync();
 
             var (message, refusal) = await SendAsync(Alice, APicture(), "passport.png");
 
@@ -519,9 +583,221 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                             "A file in an encrypted conversation was published at a plain http " +
                             "address - which would put the key on a transport that shows it.");
 
-                Assert.That(refusal, Is.Not.Null.And.Not.Empty,
-                            "It was not sent and nothing said why.");
+                Assert.That(refusal, Does.Contain("without TLS"),
+                            "It was not sent, and what stood in the way was not said.");
 
+                Assert.That(MessagesSeen(), Is.Empty,
+                            "Somebody was told where it is all the same.");
+
+            });
+
+        }
+
+        #endregion
+
+        #region AFileInAnEncryptedChat_IsReadByNobodyOnTheWay()
+
+        /// <summary>
+        /// The file goes up encrypted, and where it is and how to open it
+        /// travels encrypted as well.
+        /// </summary>
+        /// <remarks>
+        /// <b>What this app got wrong</b>: the file was encrypted, and the
+        /// message with the key on the address was not. The storage could not
+        /// read it, and every server that carried the message could - here, as
+        /// in most places, that is the same machine. The line had no lock, which
+        /// was true and was all that said so.
+        /// </remarks>
+        [Test]
+        public async Task AFileInAnEncryptedChat_IsReadByNobodyOnTheWay()
+        {
+
+            await xmpp!.DisposeAsync();
+            StartXMPP(UseTLS: true);
+
+            await using var alice = await AliceWithOmemoAsync();
+
+            XMPPMessage? atAlice = null;
+            alice.OnEncryptedMessage += (timestamp, sender, received, _, ct) => { atAlice = received; return Task.CompletedTask; };
+
+            await SignInWithOmemoAsync();
+
+            var picture             = APicture();
+            var (message, refusal)  = await SendAsync(Alice, picture, "passport.png");
+
+            Assert.That(message, Is.Not.Null, $"Nothing was sent: {refusal}");
+
+            await Until(() => atAlice is not null, "the file at Alice");
+
+            Assert.That(atAlice!.FileUrl,                                           Is.Not.Null, "Alice was sent a line of text.");
+            Assert.That(await alice.DownloadEncryptedFileAsync(atAlice.FileUrl!),   Is.EqualTo(picture));
+
+            var url = new Uri(message!.Body);
+
+            Assert.Multiple(() =>
+            {
+
+                Assert.That(message.Encrypted,           Is.True, "The line does not say it went encrypted.");
+                Assert.That(AesGcmUrl.IsAesGcmUrl(url),  Is.True);
+
+                Assert.That(MessagesSeen(), Is.Not.Empty);
+
+                Assert.That(MessagesSeen(), Has.None.Contains(url.Fragment.TrimStart('#')),
+                            "The key stands in a stanza the server has seen.");
+
+                Assert.That(MessagesSeen(), Has.None.Contains(url.AbsolutePath),
+                            "Where the file is stands in a stanza the server has seen.");
+
+            });
+
+        }
+
+        #endregion
+
+        #region AFileToSomebodyWithoutOmemo_GoesUpInTheClear_AndThatIsKept()
+
+        /// <summary>
+        /// Alice's server says she publishes no OMEMO device: the file goes the
+        /// way a message goes then.
+        /// </summary>
+        [Test]
+        public async Task AFileToSomebodyWithoutOmemo_GoesUpInTheClear_AndThatIsKept()
+        {
+
+            await SignInWithOmemoAsync();
+
+            var picture             = APicture();
+            var (message, refusal)  = await SendAsync(Alice, picture, "holiday.png");
+
+            Assert.That(message, Is.Not.Null, $"Nothing was sent: {refusal}");
+
+            Assert.That(await api!.Client!.DownloadFileAsync(new Uri(message!.Body)), Is.EqualTo(picture));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(message.Encrypted,             Is.False);
+                Assert.That(api.Chats.NoOmemoThere(Alice), Is.True, "It was found out, and is asked again before the next one.");
+            });
+
+        }
+
+        #endregion
+
+        #region AFileNobodyMayReadInTheClear_DoesNotGoUp(EncryptedBefore)
+
+        /// <summary>
+        /// Where a message is refused a file is as well - and before it is up,
+        /// because what is up lies on somebody's server.
+        /// </summary>
+        /// <param name="EncryptedBefore">
+        /// True: the conversation was encrypted, and Alice's server says she has
+        /// no device any more. False: nothing was encrypted yet, and nothing
+        /// says whether she could read it - her device list is in a dialect this
+        /// program does not know, which arrives here as a server that did not
+        /// answer does.
+        /// </param>
+        [Test]
+        public async Task AFileNobodyMayReadInTheClear_DoesNotGoUp([Values] Boolean EncryptedBefore)
+        {
+
+            if (!EncryptedBefore)
+                AliceHasAListNobodyCanRead();
+
+            await SignInWithOmemoAsync();
+
+            if (EncryptedBefore)
+                api!.Chats.AddOutgoing(Alice, "earlier", "Under lock.", DateTimeOffset.UtcNow,
+                                       Identity: OmemoIdentityCheck.Known);
+
+            var before              = LinesWithAlice();
+            var (message, refusal)  = await SendAsync(Alice, APicture(), "passport.png");
+
+            Assert.Multiple(() =>
+            {
+
+                Assert.That(message,                  Is.Null);
+                Assert.That(LinesWithAlice(),         Is.EqualTo(before));
+                Assert.That(MessagesSeen(),           Is.Empty);
+                Assert.That(xmpp!.Upload!.SlotCount,  Is.Zero, "The file went up before that was asked.");
+
+                Assert.That(refusal, Does.Contain("encryption off"),
+                            "The refusal does not name the way out.");
+
+            });
+
+        }
+
+        #endregion
+
+        #region WithoutOmemoHere_AnEncryptedChatGetsNoFileInTheClear()
+
+        /// <summary>
+        /// This side has no OMEMO at the moment, and the conversation was
+        /// encrypted: a file is refused like a message, and does not go up in
+        /// the clear.
+        /// </summary>
+        [Test]
+        public async Task WithoutOmemoHere_AnEncryptedChatGetsNoFileInTheClear()
+        {
+
+            await web!.Stop();
+
+            web = await HTTPServer.StartNew(IPv4Address.Parse("127.0.0.1"));
+            api = new XMPPWebAPI(
+                      web,
+                      new AccountFile(Path.Combine(root, "xmpp-account.json")),
+                      OmemoDirectory:  null,
+                      DataDirectory:   root
+                  );
+
+            await api.ApplyAccountAsync(Account("me"), Save: false);
+
+            await Until(() => api.Client?.IsConnected == true, "the web app to sign in");
+
+            api.Chats.AddOutgoing(Alice, "earlier", "Under lock.", DateTimeOffset.UtcNow,
+                                  Identity: OmemoIdentityCheck.Known);
+
+            var (message, _) = await SendAsync(Alice, APicture(), "passport.png");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(message,                  Is.Null);
+                Assert.That(MessagesSeen(),           Is.Empty);
+                Assert.That(xmpp!.Upload!.SlotCount,  Is.Zero);
+            });
+
+        }
+
+        #endregion
+
+        #region AFileNamedInsideAnEncryptedMessage_ArrivesAsOne()
+
+        /// <summary>
+        /// XEP-0066 inside the envelope: an address whose name says nothing is a
+        /// file because its sender says so.
+        /// </summary>
+        [Test]
+        public async Task AFileNamedInsideAnEncryptedMessage_ArrivesAsOne()
+        {
+
+            await SignInWithOmemoAsync();
+
+            await using var alice = await AliceWithOmemoAsync();
+
+            // Nothing answers there, and nothing has to.
+            var url  = new Uri("https://localhost:1/media/?q=2vhTXC");
+            var sent = await alice.Connection.SendEncryptedFileMessageAsync(JID.Parse($"me@{xmpp!.Domain}"), url);
+
+            Assert.That(sent.Readable, Is.True, "Alice could not write to the web app.");
+
+            await Until(() => LinesWithAlice() == 1, "the file in the conversation");
+
+            api!.Chats.TrySnapshot(Alice, out _, out _, out var messages);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(messages[0].Encrypted,  Is.True);
+                Assert.That(messages[0].Declared,   Is.EqualTo(url));
             });
 
         }
@@ -535,9 +811,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
         /// known to publish no OMEMO device, it is not encrypted to nobody.
         /// </summary>
         /// <remarks>
-        /// The round above is what happens without the note - OMEMO is on, so
-        /// the file is meant to travel encrypted. Same server, same account,
-        /// and the only thing that differs here is what is known about Alice.
+        /// Nobody would get an answer about Alice's devices here, and that is
+        /// what tells the note from the asking: without it the file is refused,
+        /// see <see cref="AFileNobodyMayReadInTheClear_DoesNotGoUp"/>.
         /// </remarks>
         [Test]
         public async Task AFileToSomebodyNotedAsDoingNoOmemo_GoesUpInTheClear()
@@ -547,6 +823,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             await Until(() => api.Client?.OmemoAnnounced == true,
                         "the web app to announce its OMEMO device");
+
+            AliceHasAListNobodyCanRead();
 
             api.Chats.Open(Alice);
             api.Chats.SetNoOmemoThere(Alice, true);

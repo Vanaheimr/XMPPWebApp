@@ -1775,7 +1775,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 return ErrorJSON(Request, HTTPStatusCode.ServiceUnavailable, NoUploadService);
 
             return JSONResponse(Request, HTTPStatusCode.OK,
-                                new JObject(new JProperty("maxSize", LargestFile(service, EncryptsFilesFor(client, jid)))));
+                                new JObject(new JProperty("maxSize", LargestFile(service, HowToSendAFile(client, jid)))));
 
         }
 
@@ -1790,13 +1790,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// <remarks>
         /// <b>The conversation's encryption decides the file's.</b> Somebody who
         /// turned encryption on for a chat and then sent a photograph in the
-        /// clear would be right to be surprised - so when OMEMO is on for this
-        /// conversation the file goes up under XEP-0454 and the storage host
-        /// holds bytes it cannot read.
-        ///
-        /// What that buys is worth being exact about: the key travels in the URL
-        /// to whoever gets the message, so whoever can read the message can read
-        /// the file. It is the host that is shut out, not the conversation.
+        /// clear would be right to be surprised - so where a message would go
+        /// out encrypted the file goes up encrypted (XEP-0454), and its address
+        /// with the key on it travels in an encrypted message. See
+        /// <see cref="SendFileToAsync"/>.
         ///
         /// The name travels as a query parameter and the bytes as the body,
         /// rather than as a multipart form. There is one file and one field;
@@ -1855,7 +1852,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (await client.DiscoverUploadServiceAsync() is not UploadService service)
                 return ErrorJSON(Request, HTTPStatusCode.ServiceUnavailable, NoUploadService);
 
-            if (LargestFile(service, EncryptsFilesFor(client, jid)) is Int64 largest && announced > (UInt64) largest)
+            if (LargestFile(service, HowToSendAFile(client, jid)) is Int64 largest && announced > (UInt64) largest)
                 return ErrorJSON(Request, HTTPStatusCode.RequestEntityTooLarge,
                                  $"The file is {announced} bytes, and {largest} at most can be sent here.");
 
@@ -1898,35 +1895,33 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
         #endregion
 
-        #region (private) EncryptsFilesFor(Client, Jid) / LargestFile(Service, Encrypted)
+        #region (private) HowToSendAFile(Client, Jid) / LargestFile(Service, Delivery)
 
         private const String NoUploadService = "This server has no upload service, so a file cannot be sent.";
 
         /// <summary>
-        /// Whether a file sent to somebody goes up encrypted.
+        /// What a file sent to somebody travels as, as far as that is known
+        /// without asking their server.
         /// </summary>
         /// <remarks>
-        /// The conversation decides. Not "encrypt whenever OMEMO is available" -
-        /// that would encrypt files in a chat somebody deliberately left in the
-        /// clear - and not "never", which would put a photograph on a server in
-        /// a conversation somebody deliberately encrypted.
-        ///
-        /// And not where the far end is known to have nothing to read it with:
-        /// a file encrypted to nobody is a file that was not sent.
+        /// <see cref="HowToSend"/> with the same three things a message asks it
+        /// with, and no rule of its own. Until files asked it, one sent into a
+        /// conversation that had been encrypted went up in the clear when this
+        /// side had no OMEMO at the moment - where a message was refused.
         /// </remarks>
-        private Boolean EncryptsFilesFor(XMPPClient Client, JID Jid)
+        private Delivery HowToSendAFile(XMPPClient Client, JID Jid)
 
-            => Client.OmemoEnabled   &&
-               Chats.EncryptionOn(Jid) &&
-               !KnownToDoNoOmemo(Jid);
+            => HowToSend(CanEncrypt:          Client.OmemoEnabled && !KnownToDoNoOmemo(Jid),
+                         TurnedOff:           !Chats.EncryptionOn(Jid),
+                         WasEncryptedBefore:  Chats.WasEncrypted(Jid));
 
         /// <summary>
         /// The largest file the service takes, as the file is before anything is
         /// done to it; null when nothing limits it.
         /// </summary>
-        private static Int64? LargestFile(UploadService Service, Boolean Encrypted)
+        private static Int64? LargestFile(UploadService Service, Delivery Delivery)
 
-            => !Encrypted
+            => Delivery != Delivery.Encrypted
                    ? Service.MaxFileSize
                    : Service.MaxFileSize is Int64 most
                          ? Math.Clamp(most - EncryptionOverhead, 0, MaxEncryptedFileSize)
@@ -1944,6 +1939,20 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// is: the route reads a request and writes a status code, this decides
         /// what a file is. Keeping them together would mean the interesting half
         /// could only be exercised through a signed-in browser.
+        ///
+        /// <b>Encrypted means the file and the message about it.</b> The key
+        /// stands on the address, so whoever reads the message reads the file.
+        /// This app used to encrypt the file and then say in the clear where it
+        /// was: the storage was shut out, and every server that carried the
+        /// message was not - mostly the very same machine.
+        ///
+        /// <b>And the far end is asked for before the upload</b>, which is the
+        /// one difference to a message. A message finds out by being encrypted
+        /// and can then still be said in the clear. A file is read once, as it
+        /// arrives from the browser, and what is up lies on somebody's server -
+        /// so it has to be known beforehand whether it goes up encrypted, in
+        /// the clear or not at all. The answers are the same three, and so is
+        /// what follows from them.
         /// </remarks>
         internal async Task<(ChatMessage? Message, String? Refusal)> SendFileToAsync(JID     Jid,
                                                                                      Stream  Content,
@@ -1954,16 +1963,66 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (Client is not { IsConnected: true } client)
                 return (null, NotConnectedText());
 
-            var sent = EncryptsFilesFor(client, Jid)
-                           ? await client.SendEncryptedFileAsync(Jid, Content, Name)
-                           : await client.SendFileAsync(Jid, Content, Size, Name,
-                                                        HttpFileUpload.GuessContentType(Name));
+            // Taken once: the switch may be turned while an answer is waited
+            // for, and what was noted then would be noted without one.
+            var turnedOff           = !Chats.EncryptionOn(Jid);
+            var wasEncryptedBefore  = Chats.WasEncrypted(Jid);
+            var delivery            = HowToSendAFile(client, Jid);
+            var foundOut            = false;
+
+            if (delivery == Delivery.Encrypted)
+            {
+
+                await client.Connection.WarmOmemoDeviceListAsync(Jid);
+
+                // Null is nobody having answered, which is never remembered;
+                // everything else is an answer.
+                var known    = client.Connection.OmemoDeviceLists.Get(Jid);
+                var devices  = known?.List?.Devices.Count ?? 0;
+
+                if (devices == 0)
+                {
+
+                    if (HowToSend(CanEncrypt:              false,
+                                  TurnedOff:               turnedOff,
+                                  WasEncryptedBefore:      wasEncryptedBefore,
+                                  PlainWouldBeADowngrade:  known is null) == Delivery.Refused)
+                        return (null, wasEncryptedBefore
+                                          ? CannotEncryptText  (Jid, null)
+                                          : CouldNotFindOutText(Jid, null));
+
+                    delivery  = Delivery.Plain;
+                    foundOut  = true;
+
+                }
+
+            }
+
+            else if (delivery == Delivery.Refused)
+                return (null, CannotEncryptText(Jid, null));
+
+            if (delivery == Delivery.Encrypted)
+                return await SendFileEncryptedAsync(client, Jid, Content, Name);
+
+            var sent = await client.SendFileAsync(Jid, Content, Size, Name,
+                                                  HttpFileUpload.GuessContentType(Name));
 
             if (!sent.Sent)
-                return (null,
-                        sent.Upload.Refusal    is not null ? $"The upload service refused it: {sent.Upload.Refusal}"
-                      : sent.Upload.HttpStatus is not null ? $"The upload was refused with HTTP {(Int32) sent.Upload.HttpStatus}."
-                      : "The file was not sent, and the service said nothing either.");
+                return (null, NotUploadedText(sent.Upload));
+
+            // Just found out, or found out earlier - and said and kept in the
+            // way a message says and keeps it.
+            if (foundOut)
+            {
+
+                NoteNoOmemo(Jid);
+
+                if (saidItWentInTheClear.TryAdd(Jid.Bare.ToString(), 0))
+                    PublishNotice("warning", InTheClearText(Jid, null));
+
+            }
+            else
+                SayNotedInTheClear(client, Jid);
 
             // The address is the body, which is what XEP-0363 asks for and what
             // every other client shows. The page turns it back into a picture -
@@ -1981,6 +2040,55 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                     null);
 
         }
+
+        /// <summary>
+        /// Uploads a file nobody but the far end can read, and says so in an
+        /// encrypted message - or not at all.
+        /// </summary>
+        /// <remarks>
+        /// <b>Nothing here falls back to the clear.</b> By the time the message
+        /// turns out to reach nobody the file is up, as bytes nobody has the key
+        /// to, and that is where it ends.
+        /// </remarks>
+        private async Task<(ChatMessage? Message, String? Refusal)> SendFileEncryptedAsync(XMPPClient  Client,
+                                                                                           JID         Jid,
+                                                                                           Stream      Content,
+                                                                                           String      Name)
+        {
+
+            var sent = await Client.SendOmemoFileAsync(Jid, Content, Name);
+
+            if (sent.Message is null)
+                return (null, NotUploadedText(sent.Upload));
+
+            if (!sent.Sent)
+                return (null, Chats.WasEncrypted(Jid)
+                                  ? CannotEncryptText  (Jid, sent.Message)
+                                  : CouldNotFindOutText(Jid, sent.Message));
+
+            if (sent.Message.Skipped.Count > 0)
+                PublishNotice("warning", SkippedText(Jid, sent.Message.Skipped));
+
+            // Known, for the reason SendToAsync gives.
+            return (Chats.AddOutgoing(Jid,
+                                      sent.MessageId!,
+                                      sent.Upload.Url!.AbsoluteUri,
+                                      DateTimeOffset.UtcNow,
+                                      Identity:  OmemoIdentityCheck.Known,
+                                      Declared:  sent.Upload.Url),
+                    null);
+
+        }
+
+        /// <summary>
+        /// Why a file did not go up.
+        /// </summary>
+        private static String NotUploadedText(UploadOutcome Upload)
+
+            => Upload.Refusal    is not null ? $"The upload service refused it: {Upload.Refusal}"
+             : Upload.Url        is not null ? "The upload service gave the file an address without TLS. The key of an encrypted file would be readable on the way there, so nobody was told where it is."
+             : Upload.HttpStatus is not null ? $"The upload was refused with HTTP {(Int32) Upload.HttpStatus}."
+             :                                 "The file was not sent, and the service said nothing either.";
 
         #endregion
 
@@ -2451,21 +2559,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
                     messageId = await SendInTheClear();
 
-                    // In the clear because of what was noted and not because
-                    // somebody chose it. Said once per run like its neighbour
-                    // above, for the same reason and to the same reader - and
-                    // then asked about behind the reader's back, so that the
-                    // note is given up when it stops being true and not when
-                    // somebody happens to think of it.
-                    if (noOmemoThere && !turnedOff && client.OmemoEnabled)
-                    {
-
-                        if (saidItWentInTheClear.TryAdd(Jid.Bare.ToString(), 0))
-                            PublishNotice("warning", NotedInTheClearText(Jid));
-
-                        _ = LookAgainAsync(client, Jid);
-
-                    }
+                    SayNotedInTheClear(client, Jid);
 
                     break;
 
@@ -2582,6 +2676,33 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                "that is remembered, so nothing was asked first. It is looked into again in the background, " +
                "and encryption comes back by itself when a device of theirs shows up. To have it tried " +
                "again right now, use the lock above the conversation.";
+
+        /// <summary>
+        /// After something went out in the clear: says so, where that was
+        /// because of what was noted and not because somebody chose it.
+        /// </summary>
+        /// <remarks>
+        /// Said once per run like <see cref="InTheClearText"/>, for the same
+        /// reason and to the same reader - and then asked about behind the
+        /// reader's back, so that the note is given up when it stops being true
+        /// and not when somebody happens to think of it.
+        /// </remarks>
+        private void SayNotedInTheClear(XMPPClient Client, JID Jid)
+        {
+
+            if (!Client.OmemoEnabled     ||
+                !Chats.EncryptionOn(Jid) ||
+                !KnownToDoNoOmemo(Jid))
+            {
+                return;
+            }
+
+            if (saidItWentInTheClear.TryAdd(Jid.Bare.ToString(), 0))
+                PublishNotice("warning", NotedInTheClearText(Jid));
+
+            _ = LookAgainAsync(Client, Jid);
+
+        }
 
         /// <summary>
         /// Which devices of the recipient could not be written to, for a

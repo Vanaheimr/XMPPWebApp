@@ -157,11 +157,16 @@ that talks to it.
 - **Sending a file.** The paperclip beside the composer puts a file on the
   server's upload service (XEP-0363) and sends the address, which the page then
   shows as the picture it is. **The conversation's encryption decides the
-  file's**: in a chat that is encrypted the file goes up under XEP-0454 and the
-  storage host holds bytes it cannot read — anybody who turned encryption on and
-  then sent a photograph in the clear would be right to be surprised. What that
-  buys is exactly this and no more: the key travels in the address to whoever
-  gets the message, so it is the host that is shut out, not the conversation.
+  file's**, by the rule a message follows (see *Encrypted messages* below): where
+  a message would be encrypted, the file goes up encrypted (XEP-0454) and its
+  address, which carries the key, travels in an OMEMO message. So neither the
+  storage nor the servers on the way can read it, and the line has a lock.
+  Whether the contact can read it is asked before the upload, and a file that is
+  refused does not go up. **What this app sent into encrypted conversations
+  before 31 December 2026 is readable to those servers**: the file was encrypted,
+  but its address with the key went out in the clear, and a server's archive may
+  still hold that message.
+  What the storage still sees is how large the file is, and when it came.
   The limit the service announces is asked for before anything is sent, and a
   file name that carries a path is refused rather than repaired. That limit is
   the only one for a file in the clear, which is passed on while it arrives; an
