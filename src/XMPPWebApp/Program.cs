@@ -76,6 +76,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             var      keepArchive        = true;
             var      prefetch           = MediaPrefetch.RosterChats;
             var      useOmemo           = true;
+            var      legacyOmemo        = false;
             var      keepMedia          = true;
             var      historyDays        = ChatArchive.DefaultHistoryWindow.TotalDays;
 
@@ -199,6 +200,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                         useOmemo = false;
                         break;
 
+                    case "--legacy-omemo":
+                        legacyOmemo = true;
+                        break;
+
                     case "--history-days":
                         if (i + 1 < Arguments.Length && Double.TryParse(Arguments[i + 1], System.Globalization.CultureInfo.InvariantCulture, out var parsedDays) && parsedDays >= 0)
                         {
@@ -282,6 +287,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             var version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
             #region Frontend content source
+
+            if (legacyOmemo && !useOmemo)
+            {
+                Console.Error.WriteLine("--legacy-omemo adds the older OMEMO to the newer one; it cannot be combined with --no-omemo!");
+                return 2;
+            }
 
             IStaticContentSource content;
 
@@ -542,6 +553,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                           OmemoDirectory:    useOmemo
                                                  ? Path.Combine(PrivatePaths.Directory(), PrivatePaths.OmemoDirectoryName)
                                                  : null,
+                          LegacyOmemo:       legacyOmemo,
                           DataDirectory:     PrivatePaths.Directory(),
                           SecureCookies:     useTLS,
                           WebAuthnSettings:  webAuthn,
@@ -658,7 +670,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
             Console.WriteLine(api.OmemoDirectory is not null
                                   ? $"  encryption     OMEMO on, keys in {api.OmemoDirectory}; encrypted where the far end can " +
-                                     "read it, in the clear where it cannot, and every line says which"
+                                     "read it, in the clear where it cannot, and every line says which" +
+                                    (api.LegacyOmemo
+                                         ? Environment.NewLine +
+                                           "                 the older OMEMO as well, for contacts whose app speaks nothing else " +
+                                           "(--legacy-omemo); not tried with a real one yet"
+                                         : "")
                                   : "  encryption     OMEMO off (--no-omemo): nothing is encrypted, and messages sent to this " +
                                     "device encrypted cannot be read");
 
@@ -880,7 +897,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         {
             Console.WriteLine("Usage: XMPPWebApp [--port <number>] [--any] [--dev [<dist directory>]]");
             Console.WriteLine("                  [--https | --cert <file.pfx> | --cert-pem <file> [--key-pem <file>]]");
-            Console.WriteLine("                  [--archive <dir> | --no-archive] [--no-media] [--prefetch <what>] [--history-days <n>] [--no-omemo]");
+            Console.WriteLine("                  [--archive <dir> | --no-archive] [--no-media] [--prefetch <what>] [--history-days <n>] [--no-omemo | --legacy-omemo]");
             Console.WriteLine("                  [--account <file>] [--jid <jid> --password <pw> [--ws <uri>]] [--insecure]");
             Console.WriteLine("                  [--sasl <mechanism>] [--trust-announcement] [--verbose]");
             Console.WriteLine();
@@ -925,6 +942,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             Console.WriteLine("                    stays unreadable here. Use it when this account's devices are");
             Console.WriteLine("                    somebody else's business - announcing one changes what every");
             Console.WriteLine("                    contact's client does.");
+            Console.WriteLine("  --legacy-omemo    speak the older OMEMO as well, for contacts whose app speaks nothing");
+            Console.WriteLine("                    else: Conversations, Gajim, Dino. Only where the newer one reaches");
+            Console.WriteLine("                    nobody, and not in rooms. It encrypts the text alone: which line a");
+            Console.WriteLine("                    message answers or corrects can be read on the way. Started without");
+            Console.WriteLine("                    it again, this device is taken out of the older device list.");
             Console.WriteLine();
             Console.WriteLine("Passkeys:");
             Console.WriteLine("  --origin <url>    the address browsers reach this at, e.g. https://chat.example.org");

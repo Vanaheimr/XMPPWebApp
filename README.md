@@ -211,8 +211,9 @@ that talks to it.
   used to be asked in front of whoever had pressed send — again every five
   minutes, for up to ten seconds each, and with a refusal at the end when that
   server was slow. Plenty of clients speak only the older OMEMO
-  (`eu.siacs.conversations.axolotl`), which this program does not, so for those
-  contacts the answer was always the same one. Now the answer "publishes no
+  (`eu.siacs.conversations.axolotl`), which this program does only when it is
+  asked to (see below), so for those contacts the answer was always the same
+  one. Now the answer "publishes no
   OMEMO device" is kept beside the keys (`no-omemo-chats.json`), the next
   message goes out at once, and the padlock in the header stands open in amber
   rather than red: found out, not chosen. **It mends itself** — a device list
@@ -224,6 +225,23 @@ that talks to it.
   because that would turn one delayed stanza into a contact written to in the
   clear for good; and it never applies to a conversation with an encrypted line
   in it, where the refusal above stands.
+
+  **The older OMEMO is there for contacts whose app speaks nothing else**, which
+  is Conversations, Gajim and Dino. `--legacy-omemo` turns it on. It is off by
+  default because it has only been checked against python-oldmemo so far, not
+  against one of those apps, and because it protects less: it encrypts the text
+  alone, so which line a message answers or corrects can be read on the way. Such
+  a line says *encrypted (older OMEMO)* beside its lock. A device that can be
+  reached with the newer one is never written to in the older one; where a contact
+  has devices of both kinds, one message carries a part for each. "Publishes no
+  OMEMO device" then needs the answer for both versions, and that is kept in a
+  file of its own (`no-omemo-at-all-chats.json`): what was noted before the switch
+  was turned on was asked about the newer version only and does not count any
+  more. A retraction that comes in this way is not carried out, because a server
+  could have added it. Rooms use only the newer one. Started without the switch again,
+  the app takes its device out of the older list, so that nobody encrypts to a
+  device that cannot read them; a conversation that was encrypted that way is then
+  refused rather than continued in the clear, and the refusal names the switch.
 
   **And blind trust cuts both ways, which is the half that costs something.**
   A device that has written before and turns up with a *different* identity key
@@ -351,6 +369,7 @@ dotnet run --project src\XMPPWebApp\XMPPWebApp.csproj -- --jid user@example.org 
 | `--no-media` | write the conversations, but do not fetch the files shared in them |
 | `--history-days <n>` | how much of the archive is loaded at a start, default 31; older messages are loaded when the page is scrolled up to them |
 | `--no-omemo` | do no OMEMO at all: this device is then not announced in the account's device list, and whatever is sent to it encrypted stays unreadable here |
+| `--legacy-omemo` | speak the older OMEMO as well, for contacts whose app speaks nothing else: Conversations, Gajim, Dino. Not tried with a real one of them yet; not together with `--no-omemo` |
 | `-j`, `--jid <jid>` | an XMPP account for this run only, not written to the file |
 | `-p`, `--password <pw>` | its password (visible in the process list — the file is not) |
 | `-w`, `--ws <uri>` | the WebSocket endpoint; without one the host-meta of the domain is asked (XEP-0156), then `wss://<domain>:5443/ws` |
@@ -674,7 +693,9 @@ is decisions rather than defects.
   device puts it in the account's XEP-0384 device list, and from then on every
   contact's client encrypts to it as well. Which is why it can be left alone:
   `--no-omemo` never announces this device, at the price that anything sent to
-  it encrypted stays unreadable here. The keys live in `omemo/` in the
+  it encrypted stays unreadable here. `--legacy-omemo` announces the same device
+  in the list of the older version too, with the same identity key, and a start
+  without it takes the device out again. The keys live in `omemo/` in the
   application data directory, one file per account, created 0700/0600 on Unix
   — and **not encrypted themselves**: that file holds the identity key and
   every chain key of every session, so whoever reads it reads the conversations

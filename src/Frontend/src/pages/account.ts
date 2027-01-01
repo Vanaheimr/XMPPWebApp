@@ -630,8 +630,27 @@ function omemoFacts(omemo: Omemo | undefined): HTMLFragment {
             \u{1F512} Encrypted whenever the far end can read it, in the clear when it cannot\u200a\u2014\u200aand
             the lock beside a line says which of the two that line was. The padlock in a conversation turns it off for that contact.
         </div>
+        ${legacyOmemoFacts(omemo)}
         <div class="conn-fingerprint" title="Read this out to the person at the other end. Once they have it, a key that changes is a key that changed.">
             This device: <code>${fingerprintGroups(omemo.fingerprint)}</code>
+        </div>
+    `;
+
+}
+
+/** The older OMEMO, where this app was started with it. */
+function legacyOmemoFacts(omemo: Omemo): HTMLFragment {
+
+    if (!omemo.legacy)
+        return html``;
+
+    if (!omemo.legacyReceiving)
+        return html`<div class="conn-omemo">The older OMEMO is on, but this device has not been announced for it yet.</div>`;
+
+    return html`
+        <div class="conn-omemo">
+            The older OMEMO is spoken as well, for contacts whose app knows nothing newer. Those lines say so beside
+            the lock: their text is encrypted, and which line they answer or correct is not.
         </div>
     `;
 

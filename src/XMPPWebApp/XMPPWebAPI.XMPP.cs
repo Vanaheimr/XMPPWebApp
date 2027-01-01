@@ -141,6 +141,24 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// </remarks>
         public String?           OmemoDirectory         { get; }
 
+        /// <summary>
+        /// Whether the older version of OMEMO (XEP-0384 0.3) is spoken as well.
+        /// </summary>
+        /// <remarks>
+        /// Conversations, Gajim and Dino speak nothing else. Off unless asked for,
+        /// because it protects less - only the text is encrypted, and what a line
+        /// answers or corrects can be read on the way - and because it has not been
+        /// tried with any of them yet.
+        /// </remarks>
+        public Boolean           LegacyOmemo            { get; }
+
+        /// <summary>
+        /// The client whose device still has to be taken out of the list of the
+        /// older version, because an earlier run put it there and this one does
+        /// not speak it. Under the gate.
+        /// </summary>
+        private XMPPClient?      inTheOlderList;
+
         #endregion
 
 
@@ -570,7 +588,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             client.OnOmemoIdentityChanged += (timestamp, sender, change,   ct) => { if (Mine(sender)) HandleIdentityChanged(change);   return Task.CompletedTask; };
             // XEP-0163: a device list that arrives unasked. For a contact
             // noted as doing no OMEMO this is the news that they now do.
-            client.Connection.OnOmemoDeviceListChanged += (timestamp, sender, who, devices, ct) => { if (Mine(client) && devices.Devices.Count > 0) NowDoesOmemo(who); return Task.CompletedTask; };
+            client.Connection.OnOmemoDeviceListChanged       += (timestamp, sender, who, devices, ct) => { if (Mine(client) && devices.Devices.Count > 0) NowDoesOmemo(who); return Task.CompletedTask; };
+            client.Connection.OnLegacyOmemoDeviceListChanged += (timestamp, sender, who, devices, ct) => { if (Mine(client) && devices.Devices.Count > 0) NowDoesOmemo(who); return Task.CompletedTask; };
 
             client.OnCarbonMessage       += (timestamp, sender, carbon,       ct) => { if (Mine(sender)) HandleCarbon     (carbon);       return Task.CompletedTask; };
             client.OnChatState           += (timestamp, sender, from, state,  ct) => { if (Mine(sender)) HandleChatState  (from, state);  return Task.CompletedTask; };
@@ -943,8 +962,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                     Identity:   Omemo.IdentityCheck,
                     RepliesTo:  Message.RepliesTo?.Id,
                     Quote:      Message.Quote,
-                    Corrects:   Message.ReplacesId,
-                    Declared:   Message.FileUrl
+                    Corrects:     Message.ReplacesId,
+                    Declared:     Message.FileUrl,
+                    LegacyOmemo:  Omemo.IsLegacy
                 );
 
                 return;
@@ -967,10 +987,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 written,
                 Delayed:    Message.IsDelayed,
                 Corrects:   Message.ReplacesId,
-                Identity:   Omemo.IdentityCheck,
-                RepliesTo:  Message.RepliesTo?.Id,
-                Quote:      Message.Quote,
-                Declared:   Message.FileUrl
+                Identity:     Omemo.IdentityCheck,
+                RepliesTo:    Message.RepliesTo?.Id,
+                Quote:        Message.Quote,
+                Declared:     Message.FileUrl,
+                LegacyOmemo:  Omemo.IsLegacy
             );
 
         }
@@ -1126,7 +1147,14 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             // that wants 0700 around it, and this is the call that sets it.
             OwnerOnlyFile.CreateDirectory(OmemoDirectory!);
 
-            Client.UseOmemo(new OmemoFileStore(OmemoStorePath(Client.BareJid)));
+            var store = new OmemoFileStore(OmemoStorePath(Client.BareJid));
+
+            Client.UseOmemo(store, LegacyOmemo);
+
+            // Keys for the older version are only ever made by a run that spoke
+            // it, and such a run has told everybody so.
+            if (!LegacyOmemo && store.Legacy.LoadIdentity() is not null)
+                inTheOlderList = Client;
 
             // Blind trust before verification, said out loud although it is the
             // default of the library as well. It decides what happens with a
@@ -1138,6 +1166,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             // rating travels with the line. It is the switch that decides the
             // sending, and it is set where the decision belongs.
             Client.Omemo!.TrustNewDevicesBlindly = true;
+
+            if (Client.Connection.LegacyOmemo is OmemoManager older)
+                older.TrustNewDevicesBlindly = true;
 
         }
 
@@ -1185,11 +1216,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// start encrypting to it. Which is why it is possible not to: without
         /// a directory to keep the keys in, this returns at once and the
         /// account never learns of this device. See --no-omemo.
+        ///
+        /// <b>The older version is announced with it, or taken back.</b> It has a
+        /// list of its own, and a device that stays in there after a run that
+        /// spoke it is one that Conversations goes on encrypting to, and nobody
+        /// here can read that. So both the announcing and the taking back are
+        /// repeated on the next connection until they got through.
         /// </remarks>
         internal async Task SwitchOmemoOnAsync(XMPPClient Client)
         {
 
-            if (OmemoDirectory is null || Client.OmemoAnnounced)
+            if (OmemoDirectory is null || EverythingIsAnnounced(Client))
                 return;
 
             await switchingOnOmemo.WaitAsync();
@@ -1201,7 +1238,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 // ordinary case out of the semaphore, this one is the one that
                 // holds. And a client replaced while we waited is a client
                 // whose keys are no longer this account's.
-                if (Client.OmemoAnnounced || !ReferenceEquals(Client, this.Client))
+                if (EverythingIsAnnounced(Client) || !ReferenceEquals(Client, this.Client))
                     return;
 
                 // In hand already, unless reading them failed before the
@@ -1234,6 +1271,31 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                       Client.Omemo!.Identity.DeviceId,
                                       Client.Omemo.Fingerprint);
 
+                if (LegacyOmemo && !Client.Connection.LegacyOmemoAnnounced)
+                {
+
+                    logger.LogWarning("OMEMO: the device was not announced in the older version");
+
+                    PublishNotice("warning",
+                                  "This device could not be announced for the older OMEMO. Contacts whose app speaks " +
+                                  "nothing else cannot write to it encrypted until the next connection tries again.");
+
+                }
+
+                else if (ReferenceEquals(inTheOlderList, Client))
+                {
+
+                    if (await Client.Connection.WithdrawLegacyOmemoDeviceAsync())
+                    {
+                        inTheOlderList = null;
+                        logger.LogInformation("OMEMO: the older version is off, and this device no longer stands in its list");
+                    }
+                    else
+                        logger.LogWarning("OMEMO: the older version is off, and this device could not be taken out of its " +
+                                          "list; the next connection tries again");
+
+                }
+
                 // So that the page learns the fingerprint without a reload.
                 PublishConnection(Client.State, Client.State);
 
@@ -1253,6 +1315,21 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             }
 
         }
+
+        #endregion
+
+        #region (private) EverythingIsAnnounced(Client)
+
+        /// <summary>
+        /// Whether this device stands in every list it belongs in, and in none it
+        /// does not.
+        /// </summary>
+        private Boolean EverythingIsAnnounced(XMPPClient Client)
+
+            => Client.OmemoAnnounced &&
+               (LegacyOmemo
+                    ? Client.Connection.LegacyOmemoAnnounced
+                    : !ReferenceEquals(inTheOlderList, Client));
 
         #endregion
 
@@ -1876,6 +1953,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                    new JProperty("receiving",    Client.OmemoAnnounced),
 
                    new JProperty("sending",      Client.OmemoEnabled),
+
+                   // The older version, for contacts whose app speaks nothing else.
+                   new JProperty("legacy",           LegacyOmemo),
+                   new JProperty("legacyReceiving",  Client.Connection.LegacyOmemoAnnounced),
                    new JProperty("deviceId",     Client.Omemo?.Identity.DeviceId),
                    new JProperty("fingerprint",  Client.Omemo?.Fingerprint)
                );

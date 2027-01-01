@@ -164,6 +164,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// </summary>
         public const String NoOmemoFileName = "no-omemo-chats.json";
 
+        /// <summary>
+        /// And what it is called while the older version of OMEMO is spoken as
+        /// well - see <see cref="NoOmemoChats"/>.
+        /// </summary>
+        public const String NoOmemoAtAllFileName = "no-omemo-at-all-chats.json";
+
         #endregion
 
         #region Properties
@@ -205,6 +211,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// deliberately not the same file: that one holds what somebody
         /// decided, this one what a server answered, and only one of the two
         /// may be taken back by the program on its own.
+        ///
+        /// <b>One file per question.</b> "Publishes no device" was asked about the
+        /// newer version only, or about both, and whoever uses Conversations is a
+        /// yes to the first and a no to the second. With one file for both, the
+        /// contacts the older version is switched on for would be the ones it is
+        /// never tried with.
         /// </remarks>
         public PlaintextChats?           NoOmemoChats   { get; }
 
@@ -261,6 +273,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// <param name="Archive">Where the conversations are kept, or null to keep none.</param>
         /// <param name="HistoryWindow">How much of the archive is loaded at a start.</param>
         /// <param name="OmemoDirectory">XEP-0384: where the OMEMO keys live, or null to do no OMEMO.</param>
+        /// <param name="LegacyOmemo">Whether the older version of OMEMO is spoken as well - see <see cref="LegacyOmemo"/>.</param>
         /// <param name="DataDirectory">Where the account database and the logs go.</param>
         /// <param name="SecureCookies">Whether the session cookie is marked Secure - true behind TLS.</param>
         /// <param name="WebAuthnSettings">Passkeys, or null not to register those routes at all.</param>
@@ -275,6 +288,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                           ChatArchive?      Archive         = null,
                           TimeSpan?         HistoryWindow   = null,
                           String?            OmemoDirectory    = null,
+                          Boolean            LegacyOmemo       = false,
                           String             DataDirectory     = "",
                           Boolean            SecureCookies     = false,
                           WebAuthnSettings?  WebAuthnSettings  = null,
@@ -321,6 +335,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             this.Archive        = Archive;
             this.HistoryWindow  = HistoryWindow ?? ChatArchive.DefaultHistoryWindow;
             this.OmemoDirectory = OmemoDirectory;
+            this.LegacyOmemo    = LegacyOmemo && OmemoDirectory is not null;
 
             // Beside the keys, and only when there are keys: without OMEMO
             // there is nothing to turn off.
@@ -330,7 +345,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
             this.NoOmemoChats   = OmemoDirectory is null
                                       ? null
-                                      : new PlaintextChats(Path.Combine(OmemoDirectory, NoOmemoFileName));
+                                      : new PlaintextChats(Path.Combine(OmemoDirectory, LegacyOmemo
+                                                                                            ? NoOmemoAtAllFileName
+                                                                                            : NoOmemoFileName));
 
             // And the faces beside them, when there is a directory to put them
             // in. An empty DataDirectory means this process was given nowhere
@@ -1975,18 +1992,15 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
                 await client.Connection.WarmOmemoDeviceListAsync(Jid);
 
-                // Null is nobody having answered, which is never remembered;
-                // everything else is an answer.
-                var known    = client.Connection.OmemoDeviceLists.Get(Jid);
-                var devices  = known?.List?.Devices.Count ?? 0;
+                var hasADevice = HasOmemoDevice(client, Jid);
 
-                if (devices == 0)
+                if (hasADevice != true)
                 {
 
                     if (HowToSend(CanEncrypt:              false,
                                   TurnedOff:               turnedOff,
                                   WasEncryptedBefore:      wasEncryptedBefore,
-                                  PlainWouldBeADowngrade:  known is null) == Delivery.Refused)
+                                  PlainWouldBeADowngrade:  hasADevice is null) == Delivery.Refused)
                         return (null, wasEncryptedBefore
                                           ? CannotEncryptText  (Jid, null)
                                           : CouldNotFindOutText(Jid, null));
@@ -2074,8 +2088,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                       sent.MessageId!,
                                       sent.Upload.Url!.AbsoluteUri,
                                       DateTimeOffset.UtcNow,
-                                      Identity:  OmemoIdentityCheck.Known,
-                                      Declared:  sent.Upload.Url),
+                                      Identity:     OmemoIdentityCheck.Known,
+                                      Declared:     sent.Upload.Url,
+                                      LegacyOmemo:  sent.Message.Legacy),
                     null);
 
         }
@@ -2273,6 +2288,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (Chats.LastOwnLine(Jid) is not ChatMessage line)
                 return (null, "Nothing has gone out here yet, so there is nothing to correct.");
 
+            var legacyOmemo = false;
+
             if (line.Encrypted)
             {
 
@@ -2299,13 +2316,15 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                          "their server did not answer. In the clear it would carry the very " +
                                          "text that was encrypted. Try again in a moment.");
 
+                legacyOmemo = sent.Legacy;
+
             }
 
             else
                 NoteSeen(client.BareJid,
                          await client.Connection.SendMessageAsync(Jid, Body, corrects: line.Id));
 
-            return (Chats.CorrectOutgoing(Jid, line.Id, Body), null);
+            return (Chats.CorrectOutgoing(Jid, line.Id, Body, legacyOmemo), null);
 
         }
 
@@ -2473,7 +2492,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                     :                                                       Jid;
 
             String               messageId;
-            OmemoIdentityCheck?  identity  = null;
+            OmemoIdentityCheck?  identity     = null;
+            var                  legacyOmemo  = false;
 
             Task<String> SendInTheClear()
 
@@ -2516,7 +2536,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                         // Nothing on the sending side asks the question the
                         // receiving side asks, and calling it New would say
                         // something about a key that was never checked.
-                        identity   = OmemoIdentityCheck.Known;
+                        identity     = OmemoIdentityCheck.Known;
+                        legacyOmemo  = sent.Legacy;
 
                         if (sent.Skipped.Count > 0)
                             PublishNotice("warning", SkippedText(Jid, sent.Skipped));
@@ -2569,9 +2590,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                       messageId,
                                       Body,
                                       DateTimeOffset.UtcNow,
-                                      Identity:   identity,
-                                      RepliesTo:  Answering?.Id,
-                                      Quote:      quote.Length > 0 ? quote : null),
+                                      Identity:     identity,
+                                      RepliesTo:    Answering?.Id,
+                                      Quote:        quote.Length > 0 ? quote : null,
+                                      LegacyOmemo:  legacyOmemo),
                     null);
 
         }
@@ -2587,14 +2609,23 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         /// of the way - and the reader cannot tell them apart either, which is
         /// exactly why the program does not quietly pick one. So it names both
         /// and names the way out.
+        ///
+        /// <b>A third one is this side's own doing</b>: lines here travelled in the
+        /// older OMEMO, and this program was started without it. Nothing happened
+        /// at the far end then, and the two guesses above would send the reader
+        /// looking in the wrong place.
         /// </remarks>
-        private static String CannotEncryptText(JID         Jid,
-                                                OmemoSent?  Sent)
+        private String CannotEncryptText(JID         Jid,
+                                         OmemoSent?  Sent)
 
             => $"This conversation has been encrypted before, and {Jid} now has no device that can read an " +
                "encrypted message. Either they removed their last one, or somebody took their device list out " +
                "of the way - from here the two look the same, so this was not sent in the clear. Ask them " +
                "through another channel, or turn encryption off for this conversation if you know why." +
+               (!LegacyOmemo && Chats.WasLegacyOmemo(Jid)
+                    ? " Or it is this side: lines here travelled in the older OMEMO, which is not switched on any " +
+                      "more. Starting with --legacy-omemo brings it back."
+                    : "") +
                (Sent?.Skipped.Count > 0
                     ? $" ({Describe(Sent.Skipped)})"
                     : "");
@@ -2723,7 +2754,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
 
         #endregion
 
-        #region (private) KnownToDoNoOmemo / NoteNoOmemo / ForgetNoOmemo / LookAgainAsync
+        #region (private) KnownToDoNoOmemo / NoteNoOmemo / ForgetNoOmemo / HasOmemoDevice / LookAgainAsync
 
         /// <summary>
         /// Whether a message to this conversation may go out in the clear
@@ -2784,6 +2815,39 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
         }
 
         /// <summary>
+        /// What is known about whether somebody has an OMEMO device this side can
+        /// write to: yes, no, or null where that has not been answered.
+        /// </summary>
+        /// <remarks>
+        /// <b>One yes is enough, and a no needs every version that is spoken
+        /// here.</b> A message in the clear hangs on that no. An answer about the
+        /// newer version and silence about the older one is silence - and the
+        /// contact with Conversations is exactly who would be written to in the
+        /// clear if it were not.
+        /// </remarks>
+        private static Boolean? HasOmemoDevice(XMPPClient  Client,
+                                               JID         Jid)
+        {
+
+            var connection  = Client.Connection;
+            var newer       = connection.OmemoDeviceLists.Get(Jid);
+            var older       = connection.LegacyOmemo is not null
+                                  ? connection.LegacyOmemoDeviceLists.Get(Jid)
+                                  : null;
+
+            if (newer?.List?.Devices.Count > 0 ||
+                older?.List?.Devices.Count > 0)
+            {
+                return true;
+            }
+
+            return newer is null || (older is null && connection.LegacyOmemo is not null)
+                       ? null
+                       : false;
+
+        }
+
+        /// <summary>
         /// Asks which devices the far end has, away from anybody waiting, and
         /// puts the note right in whichever direction the answer points.
         /// </summary>
@@ -2814,18 +2878,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                 if (!ReferenceEquals(client, Client))
                     return;
 
-                var known = client.Connection.OmemoDeviceLists.Get(Jid);
+                switch (HasOmemoDevice(client, Jid))
+                {
 
-                if (known is null)
-                    return;
+                    case true:
+                        NowDoesOmemo(Jid);
+                        break;
 
-                var (list, lookup) = known.Value;
+                    case false when Chats.EncryptionOn(Jid):
+                        NoteNoOmemo(Jid);
+                        break;
 
-                if (lookup == PepLookup.Published && list is { Devices.Count: > 0 })
-                    NowDoesOmemo(Jid);
-
-                else if (Chats.EncryptionOn(Jid))
-                    NoteNoOmemo(Jid);
+                }
 
             }
             catch (Exception e)
@@ -2907,6 +2971,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             if (on)
             {
                 Client?.Connection.OmemoDeviceLists.Forget(jid);
+                Client?.Connection.LegacyOmemoDeviceLists.Forget(jid);
                 saidItWentInTheClear.TryRemove(jid.Bare.ToString(), out _);
             }
 

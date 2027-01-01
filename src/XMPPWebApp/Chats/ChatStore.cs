@@ -333,6 +333,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         /// <param name="Corrects">XEP-0308: the id of the message this one replaces.</param>
         /// <param name="Identity">XEP-0384: how the sending device's key stood, for a line that arrived encrypted; null for one that did not.</param>
         /// <param name="Declared">XEP-0066: the address the sender declared the message to be about - see <see cref="ChatMessage.Declared"/>.</param>
+        /// <param name="LegacyOmemo">Whether it was encrypted in the older version of OMEMO - see <see cref="ChatMessage.LegacyOmemo"/>.</param>
         /// <returns>The line as it now stands - the corrected one when there was something to correct.</returns>
         public ChatMessage AddIncoming(JID                  Chat,
                                        String               From,
@@ -346,7 +347,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                                        String?              RepliesTo  = null,
                                        String?              Quote      = null,
                                        Boolean              Archived   = false,
-                                       Uri?                 Declared   = null)
+                                       Uri?                 Declared   = null,
+                                       Boolean              LegacyOmemo  = false)
         {
             lock (@lock)
             {
@@ -372,6 +374,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                                             Body       = Body,
                                             Corrected  = true,
                                             Identity   = Identity,
+
+                                            LegacyOmemo  = LegacyOmemo,
 
                                             // For the same reason: the
                                             // declaration is about the text
@@ -413,8 +417,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                                   RepliesTo,
                                   Quote
                               ) {
-                                  Identity  = Identity,
-                                  Declared  = Declared
+                                  Identity     = Identity,
+                                  Declared     = Declared,
+                                  LegacyOmemo  = LegacyOmemo
                               };
 
                 Insert(conversation, message);
@@ -516,6 +521,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         /// <param name="Chat">The conversation.</param>
         /// <param name="MessageId">The line - see <see cref="LastOwnLine"/> for which one may be corrected.</param>
         /// <param name="Body">The complete new text.</param>
+        /// <param name="LegacyOmemo">Whether the correction went in the older version of OMEMO. It travels with the text, like the lock.</param>
         /// <returns>
         /// The corrected line, or null when there is no line of ours by that
         /// name that could be corrected.
@@ -534,7 +540,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         /// </remarks>
         public ChatMessage? CorrectOutgoing(JID     Chat,
                                             String  MessageId,
-                                            String  Body)
+                                            String  Body,
+                                            Boolean LegacyOmemo   = false)
         {
             lock (@lock)
             {
@@ -549,8 +556,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                     return null;
 
                 var corrected = conversation.Messages[index] with {
-                                    Body       = Body,
-                                    Corrected  = true
+                                    Body         = Body,
+                                    Corrected    = true,
+                                    LegacyOmemo  = LegacyOmemo
                                 };
 
                 conversation.Messages[index] = corrected;
@@ -622,7 +630,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                                        String?              RepliesTo  = null,
                                        String?              Quote      = null,
                                        String?              Corrects   = null,
-                                       Uri?                 Declared   = null)
+                                       Uri?                 Declared   = null,
+                                       Boolean              LegacyOmemo  = false)
         {
             lock (@lock)
             {
@@ -647,6 +656,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                                             Body       = Body,
                                             Corrected  = true,
                                             Identity   = Identity,
+
+                                            LegacyOmemo  = LegacyOmemo,
                                             Declared   = Declared
                                         };
 
@@ -673,8 +684,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                                   RepliesTo:  RepliesTo,
                                   Quote:      Quote
                               ) {
-                                  Identity  = Identity,
-                                  Declared  = Declared
+                                  Identity     = Identity,
+                                  Declared     = Declared,
+                                  LegacyOmemo  = LegacyOmemo
                               };
 
                 Insert(conversation, message);
@@ -815,6 +827,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
             lock (@lock)
                 return chats.TryGetValue(Chat.Bare, out var conversation) &&
                        conversation.WasEncrypted;
+        }
+
+        /// <summary>
+        /// Whether anything in this conversation travelled in the older version
+        /// of OMEMO - which is what makes "no device can read it" something this
+        /// side may have caused, by no longer speaking that version.
+        /// </summary>
+        public Boolean WasLegacyOmemo(JID Chat)
+        {
+            lock (@lock)
+                return chats.TryGetValue(Chat.Bare, out var conversation) &&
+                       conversation.Messages.Any(message => message.Encrypted && message.LegacyOmemo);
         }
 
         #endregion

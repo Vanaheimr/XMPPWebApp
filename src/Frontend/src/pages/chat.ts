@@ -3,6 +3,7 @@ import { auth } from '../auth';
 import { InFlight } from '../chat/inFlight';
 import { lineActions, quotation, showLine } from '../chat/lines';
 import { renderBody } from '../chat/links';
+import { lockHint, lockText } from '../chat/lock';
 import { store, type StoreEvent } from '../chat/store';
 import { html, must, render, type HTMLFragment } from '../html';
 import type { Page } from '../router';
@@ -999,7 +1000,7 @@ class ChatView {
         // encrypted and sends in the clear, so a lock on the conversation would
         // be wrong for half of the lines in it.
         if (message.encrypted)
-            parts.push('\u{1F512} encrypted');
+            parts.push(lockText(message));
 
         if (message.media !== null)
             parts.push(formatBytes(message.media.size));
@@ -1010,7 +1011,9 @@ class ChatView {
             parts.push(message.displayed ? '✓✓ read' : message.delivered ? '✓✓' : '✓');
 
         meta.textContent = parts.join(' · ');
-        meta.title       = new Date(message.timestamp).toLocaleString() + (message.direction === 'in' ? `\nfrom ${message.from}` : '');
+        meta.title       = new Date(message.timestamp).toLocaleString() +
+                           (message.direction === 'in' ? `\nfrom ${message.from}` : '') +
+                           lockHint(message);
 
         element.appendChild(meta);
 
@@ -1502,7 +1505,7 @@ function encryptionButton(chat: Chat | undefined): HTMLFragment {
     const title = state === 'off'
                       ? 'Encryption is off for this conversation - everything sent here goes in the clear. Click to turn it back on.'
                 : state === 'unsupported'
-                      ? 'This contact publishes no OMEMO device, so messages to them go out in the clear without asking first. ' +
+                      ? `This contact publishes no OMEMO device${store.connection.omemo.legacy ? ' in either version' : ''}, so messages to them go out in the clear without asking first. ` +
                         'That was found out, not chosen: it ends by itself when a device of theirs shows up. Click to have encryption tried again now.'
                       : 'Encrypted whenever they can read it; a lock on a line means that line went encrypted. Click to turn encryption off for this conversation.';
 

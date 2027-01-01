@@ -249,6 +249,16 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
         public Boolean Encrypted
             => Identity.HasValue;
 
+        /// <summary>
+        /// Whether it travelled in the older version of OMEMO (XEP-0384 0.3).
+        /// </summary>
+        /// <remarks>
+        /// Beside the lock and not instead of it: the text was encrypted either
+        /// way. But which line it answers or corrects was not, and somebody who
+        /// looks at the lock should be able to see that.
+        /// </remarks>
+        public Boolean LegacyOmemo { get; init; }
+
 
         public JObject ToJSON()
 
@@ -270,6 +280,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                    new JProperty("displayed",  Displayed),
                    new JProperty("encrypted",  Encrypted),
                    new JProperty("identity",   Identity?.ToString().ToLowerInvariant()),
+                   new JProperty("legacyOmemo",  LegacyOmemo),
                    new JProperty("media",      Media?.ToJSON())
                );
 
@@ -328,6 +339,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Chats
                           Delivered  = JSON.Value<Boolean?>("delivered") ?? false,
                           Displayed  = JSON.Value<Boolean?>("displayed") ?? false,
                           Identity   = TryParseIdentity(JSON.Value<String>("identity")),
+                          LegacyOmemo  = JSON.Value<Boolean?>("legacyOmemo") ?? false,
                           Media      = MediaRef.TryParse(JSON["media"])
                       };
 

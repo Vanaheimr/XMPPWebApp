@@ -140,6 +140,8 @@ export interface Message {
     encrypted:  boolean;
     /** how the sending device's key stood; null for a line that came in the clear */
     identity:   Identity | null;
+    /** whether it was the older OMEMO: then what it answers or corrects was not encrypted */
+    legacyOmemo: boolean;
     /** the file this message handed over, once it has been fetched */
     media:      Media | null;
 }
@@ -160,6 +162,10 @@ export interface Omemo {
     receiving:    boolean;
     /** whether this app encrypts what it sends - false, and it says so */
     sending:      boolean;
+    /** whether the older OMEMO is spoken as well (--legacy-omemo turns it on) */
+    legacy:       boolean;
+    /** whether this device is announced in that one, too */
+    legacyReceiving: boolean;
     deviceId:     number | null;
     /** this device's own fingerprint, for somebody to compare */
     fingerprint:  string | null;

@@ -521,6 +521,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             Keep("m1", "<encrypted xmlns='urn:xmpp:omemo:2'><header sid='7'/><payload>AAAA</payload></encrypted>" +
                        Body("This message is encrypted"));
 
+            // The older OMEMO, which this app was not even started with. Without
+            // its text it would be a line that says it cannot be read.
+            Keep("m3", "<encrypted xmlns='eu.siacs.conversations.axolotl'><header sid='7'><key rid='8'>AAAA</key><iv>AAAA</iv></header>" +
+                       "<payload>AAAA</payload></encrypted>" +
+                       Body("This message is encrypted as well"));
+
             // Only keys, and nothing said: nobody has missed anything by it.
             Keep("k1", "<encrypted xmlns='urn:xmpp:omemo:2'><header sid='7'/></encrypted>");
 
@@ -528,7 +534,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             await StartApp();
             await Until(() => Lines(Alice).Count > 0, "the readable line");
-            await Until(() => events.Any(data => data.Contains("An encrypted message from")), "the notice");
+            await Until(() => events.Any(data => data.Contains("2 encrypted messages from")), "the notice");
 
             Assert.That(Lines(Alice).Select(line => line.Id), Is.EqualTo(new[] { "m2" }),
                         "The sentence for clients that cannot read it passed for what was said.");
