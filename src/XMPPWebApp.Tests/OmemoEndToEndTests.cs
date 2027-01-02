@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 
@@ -2061,6 +2062,160 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
 
             Assert.That(api.Chats.NoOmemoThere(Peer), Is.True,
                         "the file was written and never read");
+
+        }
+
+        #endregion
+
+        #region Setting up encryption again
+
+        /// <summary>
+        /// Presses the button, and gives back what the page is told.
+        /// </summary>
+        private async Task<(HttpStatusCode Status, JObject Answer)> Renew(HttpClient Browser, String? CameFrom = null)
+        {
+
+            using var request = new HttpRequestMessage(
+                                    HttpMethod.Post,
+                                    $"api/v1/chats/{Uri.EscapeDataString(Peer.ToString())}/encryption/renew"
+                                );
+
+            if (CameFrom is not null)
+                request.Headers.Add("Sec-Fetch-Site", CameFrom);
+
+            using var answer = await Browser.SendAsync(request);
+
+            return (answer.StatusCode, JObject.Parse(await answer.Content.ReadAsStringAsync()));
+
+        }
+
+        /// <summary>
+        /// Alice has restored a backup and can read nothing any more. Pressing
+        /// the button here is enough: what is written afterwards arrives, in
+        /// both directions.
+        /// </summary>
+        /// <remarks>
+        /// Her backup is her session as it stood two messages earlier, which is
+        /// what a backup is. And "lost" is looked for at the very end: messages
+        /// arrive in order, so once a later one is there, it is not coming.
+        /// </remarks>
+        [Test]
+        public async Task ABrokenSession_IsSetUpAgain_WhenSomebodyAsks()
+        {
+
+            var alice    = ClientFor("alice");
+            var keys     = new OmemoMemoryStore();
+            var hasRead  = new ConcurrentQueue<String>();
+
+            alice.OnEncryptedMessage += (_, _, message, _, _) => { hasRead.Enqueue(message.Body ?? ""); return Task.CompletedTask; };
+
+            try
+            {
+
+                await alice.ConnectAsync();
+                await alice.EnableOmemoAsync(keys);
+
+                await SignInAsync();
+
+                await Send(Peer.ToString(), "one");
+                await Until(() => hasRead.Contains("one"), "Alice to read the first message");
+
+                await alice.SendEncryptedMessageAsync(Me, "two");
+                await Until(() => Lines().Any(line => line.Body == "two"), "Alice's first answer");
+
+                var here    = api!.Client!.Connection.Omemo!.Identity.DeviceId;
+                var backup  = keys.LoadSession(Me.ToString(), here);
+
+                Assert.That(backup, Is.Not.Null, "Alice has no session with the web app, so there is nothing to break");
+
+                await Send(Peer.ToString(), "three");
+                await Until(() => hasRead.Contains("three"), "Alice to read the second message");
+
+                await alice.SendEncryptedMessageAsync(Me, "four");
+                await Until(() => Lines().Any(line => line.Body == "four"), "Alice's second answer");
+
+                keys.SaveSession(Me.ToString(), here, backup!);
+
+                await Send(Peer.ToString(), "lost");
+
+                using var browser = await BrowserAsync();
+
+                var (status, answer) = await Renew(browser);
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(status,                                 Is.EqualTo(HttpStatusCode.OK), answer.ToString());
+                    Assert.That(answer.Value<Int32>("renewed"),         Is.EqualTo(1),                 answer.ToString());
+                    Assert.That(answer["skipped"]?.Count(),             Is.Zero,                       answer.ToString());
+                });
+
+                await Send(Peer.ToString(), "five");
+                await Until(() => hasRead.Contains("five"), "Alice to read what was written after the button was pressed");
+
+                await alice.SendEncryptedMessageAsync(Me, "six");
+                await Until(() => Lines().Any(line => line.Body == "six"), "what Alice answers in the new session");
+
+                Assert.Multiple(() =>
+                {
+
+                    Assert.That(hasRead, Is.EqualTo(new[] { "one", "three", "five" }),
+                                "Alice has read \"lost\": then her session was never broken, and this test shows nothing");
+
+                    Assert.That(Lines().Select(line => line.Body),
+                                Is.EqualTo(new[] { "one", "two", "three", "four", "lost", "five", "six" }),
+                                "setting it up again must not leave a line of its own");
+
+                });
+
+            }
+            finally
+            {
+                await alice.DisposeAsync();
+            }
+
+        }
+
+        /// <summary>
+        /// Without a session nothing is broken, and the page is told so rather
+        /// than that something was done.
+        /// </summary>
+        [Test]
+        public async Task WithoutASession_ThereIsNothingToSetUpAgain()
+        {
+
+            await SignInAsync();
+
+            using var browser = await BrowserAsync();
+
+            var (status, answer) = await Renew(browser);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(status,                          Is.EqualTo(HttpStatusCode.OK), answer.ToString());
+                Assert.That(answer.Value<Int32>("renewed"),  Is.Zero);
+                Assert.That(answer["skipped"]?.Count(),      Is.Zero);
+            });
+
+        }
+
+        /// <summary>
+        /// Another site cannot press the button, and without a connection it
+        /// says what is missing.
+        /// </summary>
+        [Test]
+        public async Task SettingUpAgain_IsRefused_ToAnotherSite_AndWithoutAConnection()
+        {
+
+            using var browser = await BrowserAsync();
+
+            var (fromElsewhere, _)  = await Renew(browser, CameFrom: "cross-site");
+            var (offline,       _)  = await Renew(browser);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(fromElsewhere,  Is.EqualTo(HttpStatusCode.Forbidden));
+                Assert.That(offline,        Is.EqualTo(HttpStatusCode.ServiceUnavailable));
+            });
 
         }
 

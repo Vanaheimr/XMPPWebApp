@@ -1177,6 +1177,23 @@ input, textarea, select {
         display: inline-flex;
     }
 
+    // Whose conversation this is comes first. What does not fit beside the
+    // name goes below it: in one row the buttons took all of the width, the
+    // name was gone and the last button lay outside of the screen.
+    .peer {
+
+        flex-wrap: wrap;
+
+        .peer-info {
+            flex-basis: 8rem;
+        }
+
+        .peer-actions {
+            flex-wrap: wrap;
+        }
+
+    }
+
     .message {
         max-width: 88%;
     }

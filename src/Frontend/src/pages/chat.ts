@@ -4,6 +4,7 @@ import { InFlight } from '../chat/inFlight';
 import { lineActions, quotation, showLine } from '../chat/lines';
 import { renderBody } from '../chat/links';
 import { lockHint, lockText } from '../chat/lock';
+import { renewalOutcome, renewalQuestion } from '../chat/renewal';
 import { store, type StoreEvent } from '../chat/store';
 import { html, must, render, type HTMLFragment } from '../html';
 import type { Page } from '../router';
@@ -584,6 +585,7 @@ class ChatView {
                     <input name="q" type="search" placeholder="Search this chat" aria-label="Search this conversation" />
                 </form>
                 ${encryptionButton(chat)}
+                ${renewalButton(chat)}
                 ${chat?.pendingRequest ? html`
                     <span class="muted small">Contact request</span>
                     <button type="button" class="btn small primary" data-action="accept">Accept</button>
@@ -630,6 +632,9 @@ class ChatView {
         this.peer.querySelector<HTMLButtonElement>('button[data-encryption]')?.
              addEventListener('click', () => void this.encryption(jid, chat?.encryption !== 'auto'));
 
+        this.peer.querySelector<HTMLButtonElement>('button[data-renew]')?.
+             addEventListener('click', () => void this.renewEncryption(jid));
+
         for (const button of this.peer.querySelectorAll<HTMLButtonElement>('button[data-action]'))
             button.addEventListener('click', () => void this.contact(jid, button.dataset.action as ContactAction));
 
@@ -654,6 +659,30 @@ class ChatView {
 
         try {
             await api.chats.encryption(jid, enable);
+        }
+        catch (error) {
+            this.toast('error', errorMessage(error));
+        }
+
+    }
+
+    /**
+     * Begin the encrypted sessions with this contact anew.
+     *
+     * Only ever from this button: a message that cannot be read must not bring
+     * it about by itself (XEP-0384, section 8). It may take a while, because
+     * the contact's server is asked about each of their devices, so the button
+     * is not trusted to stop a second click - the header is drawn again with
+     * every change of presence. The server refuses a second run instead.
+     */
+    private async renewEncryption(jid: string): Promise<void> {
+
+        if (!window.confirm(renewalQuestion(jid)))
+            return;
+
+        try {
+            const { level, text } = renewalOutcome(jid, await api.chats.renewEncryption(jid));
+            this.toast(level, text);
         }
         catch (error) {
             this.toast('error', errorMessage(error));
@@ -1515,6 +1544,29 @@ function encryptionButton(chat: Chat | undefined): HTMLFragment {
                 data-encryption="${state}"
                 title="${title}">
             <i class="fa-solid ${state === 'auto' ? 'fa-lock' : 'fa-lock-open'}"></i>
+        </button>
+    `;
+
+}
+
+/**
+ * Sets up encryption with this contact again.
+ *
+ * Only beside a closed lock: where nothing is encrypted there is no session to
+ * mend, and two buttons would be asked about one thing.
+ */
+function renewalButton(chat: Chat | undefined): HTMLFragment {
+
+    if (chat?.encryption !== 'auto' || store.connection?.omemo?.configured !== true)
+        return html``;
+
+    return html`
+        <button type="button"
+                class="btn small"
+                data-renew
+                aria-label="Set up encryption again"
+                title="Set up encryption again - for when messages between you can no longer be read, for example after restoring a backup.">
+            <i class="fa-solid fa-key"></i>
         </button>
     `;
 

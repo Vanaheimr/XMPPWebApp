@@ -243,6 +243,19 @@ that talks to it.
   device that cannot read them; a conversation that was encrypted that way is then
   refused rather than continued in the clear, and the refusal names the switch.
 
+  **When nothing can be read any more, the key beside the padlock sets
+  encryption up again.** Restoring a backup does that to a session, on either
+  side: from then on what one writes stays unreadable to the other. The button
+  begins a new session with every device of that contact there was one with, tells
+  them so with a message nobody sees, and says for how many it worked. What was
+  lost stays lost. It happens only when somebody asks for it, because from here a
+  broken session looks like a message somebody has tampered with, and whoever can
+  send one of those could otherwise have sessions thrown away at will (XEP-0384
+  §8 forbids it). Where a session is *missing* rather than broken nobody has to
+  press anything: the first message that arrives without one is lost, and a new
+  session is begun in answer to it. A message that cannot be read is written to
+  the log and does not show up on the page.
+
   **And blind trust cuts both ways, which is the half that costs something.**
   A device that has written before and turns up with a *different* identity key
   gets its message refused — rightly, because a new installation and somebody
@@ -482,6 +495,8 @@ POST /chats/{jid}/files?name=<name>                     send the body as a file
 POST /chats/{jid}/read                                  mark as read
 POST /chats/{jid}/state     {"state"}                   composing, paused, active, inactive, gone
 POST /chats/{jid}/contact   {"action"}                  add, accept, deny, remove
+POST /chats/{jid}/encryption {"enabled"}                turn encryption off for this conversation, or back on
+POST /chats/{jid}/encryption/renew                      begin the encrypted sessions with this contact anew
 GET  /debug/stanzas                                     the last stanzas on the wire
 POST /debug/stanzas         {"enabled","clear"}         keep more of them and show them live; throw them away
 GET  /events                                            the Server-Sent Events stream

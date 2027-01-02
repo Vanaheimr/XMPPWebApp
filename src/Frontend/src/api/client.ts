@@ -146,6 +146,14 @@ export interface Message {
     media:      Media | null;
 }
 
+/** XEP-0384: what came of setting up encryption with a contact again. */
+export interface EncryptionRenewed {
+    /** with how many of their devices there is a new session */
+    renewed:  number;
+    /** the devices whose session stays as it was, and why */
+    skipped:  { device: number; reason: string }[];
+}
+
 /**
  * XEP-0384: what this side can do with encryption.
  *
@@ -644,7 +652,15 @@ export const api = {
         contact:   (chat: string, action: ContactAction)     => request<void>                ('POST', `/chats/${jid(chat)}/contact`, { action }),
 
         /** XEP-0384: turn encryption off for this conversation, or back on. */
-        encryption: (chat: string, enabled: boolean)         => request<{ seq: number; encryption: 'auto' | 'off' | 'unsupported' }>('POST', `/chats/${jid(chat)}/encryption`, { enabled })
+        encryption: (chat: string, enabled: boolean)         => request<{ seq: number; encryption: 'auto' | 'off' | 'unsupported' }>('POST', `/chats/${jid(chat)}/encryption`, { enabled }),
+
+        /**
+         * XEP-0384: begins the encrypted sessions with this contact anew.
+         *
+         * **Only because somebody pressed something**, never in answer to a
+         * message that could not be read: section 8 forbids that.
+         */
+        renewEncryption: (chat: string)                      => request<EncryptionRenewed>('POST', `/chats/${jid(chat)}/encryption/renew`)
     },
 
     /**

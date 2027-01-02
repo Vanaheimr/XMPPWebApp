@@ -159,6 +159,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                                          saidItWentInTheClear  = new();
 
         /// <summary>
+        /// The contacts whose sessions are being replaced right now - see
+        /// <see cref="RenewEncryption"/>.
+        /// </summary>
+        private readonly ConcurrentDictionary<String, Byte>
+                                         beingRenewed          = new();
+
+        /// <summary>
         /// What the file behind <see cref="NoOmemoChats"/> is called below the
         /// OMEMO directory.
         /// </summary>
@@ -477,6 +484,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/files",        SendFile,       HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/read",         MarkRead,       HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/chats/{jid}/encryption",   SetEncryption,  HTTPMethod.POST);
+            AddHandler(HTTPPath.Root + "v1/chats/{jid}/encryption/renew", RenewEncryption, HTTPMethod.POST);
 
             AddHandler(HTTPPath.Root + "v1/debug/stanzas",            GetStanzas,     HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/debug/stanzas",            SetStanzas,     HTTPMethod.POST);
@@ -2985,6 +2993,88 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp
                            )
                        )
                    );
+
+        }
+
+        #endregion
+
+        #region (private) RenewEncryption(Request)
+
+        /// <summary>
+        /// POST /api/v1/chats/{jid}/encryption/renew: begins the encrypted
+        /// sessions with this contact anew, and says with how many of their
+        /// devices that worked.
+        /// </summary>
+        /// <remarks>
+        /// <b>Only somebody asking for it may bring this about.</b> A session
+        /// breaks when one side goes back to an older state of it - restoring a
+        /// backup does that - and from here it cannot be told from a message
+        /// somebody has tampered with. XEP-0384 forbids to react to one by
+        /// itself (section 8): whoever can send such a message could have
+        /// sessions thrown away at will. So nothing else in this program calls
+        /// it, and the page asks before it does.
+        ///
+        /// Where a session is missing altogether nobody has to press anything;
+        /// there the library begins one.
+        ///
+        /// It changes neither whether this conversation is encrypted nor whom
+        /// this side trusts: a device with a changed identity key is skipped
+        /// here like everywhere else.
+        ///
+        /// One at a time per contact. Each run asks their server about every
+        /// device and throws the oldest session kept for reading away, and a
+        /// second click while the first is waiting would do both again.
+        /// </remarks>
+        private async Task<HTTPResponse> RenewEncryption(HTTPRequest Request)
+        {
+
+            if (!TryGetSession(Request, out _, out var unauthorized))
+                return unauthorized;
+
+            if (RefuseCrossSite(Request) is HTTPResponse refused)
+                return refused;
+
+            if (!TryParseChatJID(Request.TryGetURLParameter("jid"), out var jid, out var error))
+                return ErrorJSON(Request, HTTPStatusCode.BadRequest, error);
+
+            if (Client is not { IsConnected: true } client)
+                return ErrorJSON(Request, HTTPStatusCode.ServiceUnavailable, NotConnectedText());
+
+            if (!client.OmemoEnabled)
+                return ErrorJSON(Request, HTTPStatusCode.Conflict, "Encryption is not switched on here, so there is nothing to set up again.");
+
+            var contact = jid.Bare.ToString();
+
+            if (!beingRenewed.TryAdd(contact, 0))
+                return ErrorJSON(Request, HTTPStatusCode.Conflict, $"Encryption with {contact} is being set up again already.");
+
+            try
+            {
+
+                var outcome = await client.ReplaceOmemoSessionsAsync(jid.Bare);
+
+                logger.LogInformation("OMEMO: asked to replace the sessions with {Jid}: {Replaced} replaced, {Skipped} left as they were",
+                                      contact, outcome.Replaced.Count, outcome.Skipped.Count);
+
+                return JSONResponse(
+                           Request,
+                           HTTPStatusCode.OK,
+                           new JObject(
+                               new JProperty("renewed",  outcome.Replaced.Count),
+                               new JProperty("skipped",  new JArray(
+                                                             outcome.Skipped.Select(device => new JObject(
+                                                                 new JProperty("device",  device.DeviceId),
+                                                                 new JProperty("reason",  device.Reason)
+                                                             ))
+                                                         ))
+                           )
+                       );
+
+            }
+            finally
+            {
+                beingRenewed.TryRemove(contact, out _);
+            }
 
         }
 

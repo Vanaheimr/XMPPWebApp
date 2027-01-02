@@ -328,6 +328,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             var avatar   = await browser.GetAsync("api/v1/avatars/da39a3ee5e6b4b0d3255bfef95601890afd80709");
             var rooms    = await browser.GetAsync("api/v1/rooms");
             var said     = await browser.GetAsync("api/v1/rooms/chat@conference.example.org/messages");
+            var renew    = await browser.PostAsync("api/v1/chats/alice@example.org/encryption/renew", null);
 
             Assert.Multiple(() =>
             {
@@ -348,6 +349,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
                 // names other people.
                 Assert.That(rooms.  StatusCode,  Is.EqualTo(HttpStatusCode.Unauthorized), "which rooms this account is in is nobody else's business");
                 Assert.That(said.   StatusCode,  Is.EqualTo(HttpStatusCode.Unauthorized));
+
+                Assert.That(renew.  StatusCode,  Is.EqualTo(HttpStatusCode.Unauthorized), "whoever may replace sessions may have messages get lost");
             });
 
         }
