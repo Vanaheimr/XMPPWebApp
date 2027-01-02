@@ -48,7 +48,7 @@ bug where it is, not with a workaround here.
 
 ## Build and test
 
-You need the .NET 11 SDK and Node.js 22.12 or newer. After cloning, and after a
+You need the .NET 11 SDK and Node.js 22.18 or newer. After cloning, and after a
 pull that moved a submodule:
 
 ```sh

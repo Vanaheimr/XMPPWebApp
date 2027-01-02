@@ -296,7 +296,7 @@ the library speaks is in the
 ## Requirements
 
 - **.NET SDK 11.0** or newer
-- **Node.js 22.12** or newer with npm, for the frontend bundle
+- **Node.js 22.18** or newer with npm, for the frontend bundle
 - An XMPP account on a server that offers **XMPP over WebSocket** (RFC 7395)
 
 ## Getting started
