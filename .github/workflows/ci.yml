@@ -91,11 +91,11 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
-      # package.json asks for Node >= 22 and the apt package is older than that,
+      # package.json asks for Node >= 24.11 and the apt package is older than that,
       # so this cannot come out of the container's own repositories.
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: src/Frontend/package-lock.json
 
