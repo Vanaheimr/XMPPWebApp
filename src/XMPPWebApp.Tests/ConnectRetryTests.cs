@@ -131,11 +131,47 @@ namespace org.GraphDefined.Vanaheimr.XMPPWebApp.Tests
             return ((System.Net.IPEndPoint) listener.LocalEndpoint).Port;
         }
 
-        private static async Task Until(Func<Boolean> Condition, String What)
+        /// <summary>
+        /// Waits for a condition, and says how far the connecting had come when
+        /// it did not come true.
+        /// </summary>
+        /// <remarks>
+        /// AServerThatComesLater_IsFound ran into the time limit once, on a busy
+        /// machine, and nothing said whether an attempt was hanging, had failed
+        /// or was never made. The last error is kept here, because every attempt
+        /// clears the one before it.
+        /// </remarks>
+        private async Task Until(Func<Boolean> Condition, String What)
         {
-            Assert.That(await XMPPServer.WaitUntilAsync(Condition, TimeSpan.FromSeconds(20)),
+
+            String? lastError = null;
+
+            var cameTrue = await XMPPServer.WaitUntilAsync(
+                                     () => {
+                                         lastError = api?.LastConnectionError ?? lastError;
+                                         return Condition();
+                                     },
+                                     TimeSpan.FromSeconds(20)
+                                 );
+
+            Assert.That(cameTrue,
                         Is.True,
-                        $"Timeout while waiting for: {What}");
+                        $"Timeout while waiting for: {What}. {HowFarItCame(lastError)}");
+
+        }
+
+        private String HowFarItCame(String? LastError)
+        {
+
+            var next = api?.NextAttemptAt is DateTimeOffset due
+                           ? $"due in {(due - DateTimeOffset.UtcNow).TotalMilliseconds:F0} ms"
+                           : "none planned";
+
+            return $"The client is {api?.Client?.State.ToString() ?? "not there"}; " +
+                   $"next attempt: {next}; " +
+                   $"last error: {LastError ?? "none"}; " +
+                   $"connections the XMPP server has seen: {xmpp?.ConnectionCount.ToString() ?? "no server"}.";
+
         }
 
         #endregion
